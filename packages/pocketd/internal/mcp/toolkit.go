@@ -127,7 +127,9 @@ type Tool struct {
 	// plural, lists the tool whatever else it finds.
 	Keywords string
 	Schema   string // JSON Schema of the arguments
-	Run      func(ctx context.Context, c *Call) (any, error)
+	// Bots marks a tool only a bot's sessions have: they list it from the start, and for others it doesn't exist.
+	Bots bool
+	Run  func(ctx context.Context, c *Call) (any, error)
 }
 
 // Direct tools are listed from the start. The browser is also listed up
@@ -144,7 +146,7 @@ var browserNames = func() []string {
 
 // Codex exposes these tools outside code mode and deferred search. Its
 // configuration excludes the same names from the regular server.
-var DirectOnly = slices.Concat([]string{"zoes_thread_wait", "delegate_task", "request_secret", "use_secret"}, browserNames)
+var DirectOnly = slices.Concat([]string{"zoes_thread_wait", "delegate_task", "request_secret", "use_secret", rememberTool}, browserNames)
 
 // Toolkit holds the tools and which ones each session has loaded.
 type Toolkit struct {
@@ -205,11 +207,13 @@ func (k *Toolkit) List(g Grant, direct bool) []listed {
 			}
 		}
 		k.mu.Unlock()
+		names = append(names, rememberTool)
 	}
 	sort.Strings(names)
+	bot := k.botIn(terminal)
 	out := []listed{}
 	for _, n := range names {
-		if t, ok := k.tools[n]; ok {
+		if t, ok := k.tools[n]; ok && (bot || !t.Bots) {
 			out = append(out, listed{t.Name, t.Description, json.RawMessage(t.Schema)})
 		}
 	}
@@ -251,7 +255,7 @@ func (k *Toolkit) Call(ctx context.Context, g Grant, name string, args json.RawM
 		known = "zoes_" + rest
 	}
 	t, ok := k.tools[known]
-	if !ok {
+	if !ok || t.Bots && caller.BotID == "" {
 		return failure(&orch.Failure{Code: orch.CodeNotFound, Message: "Unknown tool " + name}), false
 	}
 	ctx = orch.AgentContext(ctx)
@@ -297,7 +301,7 @@ func (k *Toolkit) search(query string) []Tool {
 	}
 	var all []scored
 	for _, t := range k.tools {
-		if slices.Contains(Direct, t.Name) {
+		if slices.Contains(Direct, t.Name) || t.Bots {
 			continue
 		}
 		name := strings.ToLower(strings.ReplaceAll(t.Name, "_", " "))

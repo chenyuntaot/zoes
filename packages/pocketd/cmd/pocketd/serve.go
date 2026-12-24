@@ -28,6 +28,7 @@ import (
 	"pocketd/internal/automation"
 	"pocketd/internal/awake"
 	"pocketd/internal/board"
+	"pocketd/internal/bots"
 	"pocketd/internal/broker"
 	"pocketd/internal/cliskill"
 	"pocketd/internal/cloud"
@@ -341,6 +342,18 @@ func serve(sock, handed string) error {
 		return err
 	}
 	l.Locals = localStore
+	botStore, err := bots.Open(db, home, reg.Load)
+	if err != nil {
+		return err
+	}
+	botStore.Peers = o.host.Peers
+	l.Bots, o.host.Bots = botStore, botStore
+	d.Agents.Bot, d.Agents.OnForgot = botStore.ID, botStore.Forgot
+	ofBot := func(session string) bool { return botStore.ID(session) != "" }
+	h.OfBot = ofBot
+	worktreeNames.SetOfBot(ofBot)
+	d.Arrived, d.Lasts, d.Note = botStore.Arrived, botStore.Lasts, botStore.Note
+	d.Instructions = botStore.InstructionsOf
 	d.OnPrompt = l.Prompted
 	resume := o.asking(db, l.ResumeCmd)
 	if settings.ResumeAgents() {
@@ -366,7 +379,8 @@ func serve(sock, handed string) error {
 	}
 	autos.Grace, autos.History = settings.AutomationGrace, settings.AutomationHistory
 	scheduler := &automation.Scheduler{Store: autos, Now: time.Now, Watch: automation.AgentWatcher(d.Agents),
-		Post: postBound(d.Agents, o.engine),
+		Post:    postBound(d.Agents, o.engine),
+		PostBot: postBot(d.Agents, o.engine, botStore),
 		Turn: func(after int64, prompt, entry string) automation.Watcher {
 			return automation.TurnWatcher(d.Agents, after, prompt, entry, queuedEntry(o.store))
 		},
@@ -374,8 +388,9 @@ func serve(sock, handed string) error {
 			return l.Create(launch.Who{Owner: true, Key: "automation:" + a.ID}, runID, automation.Spec(a, runID), func(string, string) {}, func(launch.Creating) {})
 		},
 		OnFinish: func(r proto.Run) {
-			a, _ := autos.Automation(r.AutomationID)
-			notifier.Automation(r, a.Name)
+			if a, _ := autos.Automation(r.AutomationID); a.BotID == "" {
+				notifier.Automation(r, a.Name)
+			}
 		}}
 	tickets, err := board.Open(db, reg.Load)
 	if err != nil {
@@ -384,7 +399,7 @@ func serve(sock, handed string) error {
 	if err := tickets.OpenCommentFiles(filepath.Join(home, "attachments", "board")); err != nil {
 		return err
 	}
-	reloadOnRemove(reg, localStore, tickets, autos)
+	reloadOnRemove(reg, localStore, tickets, autos, botStore)
 	boardScheduler := &board.Scheduler{Store: tickets, Now: time.Now, Watch: board.AgentWatcher(d.Agents),
 		Start: func(requestID string, t proto.Ticket, created func(string)) launch.Result {
 			spec := board.Spec(t, requestID)
@@ -411,7 +426,7 @@ func serve(sock, handed string) error {
 		o.saved(f)
 		o.settleAsked(db)
 	}
-	ws := &wsserver.Server{Browser: o.tools.Browser, Orch: o.engine, Checkpoints: o.checkpoints, Owners: ownerTokens, Devices: devs, Pairing: pairs, Host: pairHost, MacName: computerName(hostname), Hostname: hostname, HostID: hostID, Agents: d.Agents, Broker: d.Broker, Hub: h, Monitor: mon, Events: evs, AskOpen: d.AskOpen, Projects: func() []proto.Project { return worktree.Projects(reg.Load()) }, Launch: l, Models: o.host.AgentModels, Names: worktreeNames, Version: versionString(), Automations: autos, Scheduler: scheduler, Board: tickets, Locals: localStore, Registry: reg, Terminals: d.Terminals, Retitle: d.Retitle, Settings: settings, TerminalHost: d, Git: gitview.New(d.LoginEnv), Skills: skillStore, Cloud: cloudSvc, Tokens: &cloud.Verifier{Store: cloudStore, HTTP: push.NewHTTP(), HostID: hostID}}
+	ws := &wsserver.Server{Browser: o.tools.Browser, Orch: o.engine, Checkpoints: o.checkpoints, Owners: ownerTokens, Devices: devs, Pairing: pairs, Host: pairHost, MacName: computerName(hostname), Hostname: hostname, HostID: hostID, Agents: d.Agents, Broker: d.Broker, Hub: h, Monitor: mon, Events: evs, AskOpen: d.AskOpen, Projects: func() []proto.Project { return worktree.Projects(reg.Load()) }, Launch: l, Models: o.host.AgentModels, Names: worktreeNames, Version: versionString(), Automations: autos, Scheduler: scheduler, Board: tickets, Locals: localStore, Bots: botStore, Registry: reg, Terminals: d.Terminals, Retitle: d.Retitle, Settings: settings, TerminalHost: d, Git: gitview.New(d.LoginEnv), Skills: skillStore, Cloud: cloudSvc, Tokens: &cloud.Verifier{Store: cloudStore, HTTP: push.NewHTTP(), HostID: hostID}}
 	policy := machinepolicy.New(db, d.Broker)
 	ws.MachinePolicy, o.host.Policy = policy, policy
 	policy.OnAlways = o.host.MachineGranted
@@ -497,6 +512,9 @@ func serve(sock, handed string) error {
 	}
 	o.engine.Route = func(cmd orch.Command) (*orch.Receipt, error) {
 		if err := o.host.CheckTaskFollowUp(cmd); err != nil {
+			return nil, err
+		}
+		if err := botStore.Refuse(cmd); err != nil {
 			return nil, err
 		}
 		return moveCommand(sessionMoves, cmd)
@@ -586,6 +604,7 @@ func serve(sock, handed string) error {
 	default:
 	}
 	o.closeAbsent(d.Agents)
+	go ws.StartBots()
 	go d.Watch(context.Background())
 	go func() {
 		if d.WaitRestored(ctx) == nil {
@@ -791,6 +810,7 @@ func serve(sock, handed string) error {
 		writer.Freeze()
 		defer o.close()
 		dictation.Close()
+		d.Stopping()
 		if d.Terminals.Holder == nil {
 			d.Terminals.CloseAll(terminal.CloseGrace)
 			return nil
