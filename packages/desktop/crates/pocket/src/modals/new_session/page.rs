@@ -218,6 +218,7 @@ impl Render for NewForm {
                 project: f.repo.clone().unwrap_or_default(),
             },
             "form-mic".into(),
+            voice::MIC,
             cx.reduce_motion(),
         );
         let frame = Frame {

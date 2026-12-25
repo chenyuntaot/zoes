@@ -99,6 +99,7 @@ impl ComposerState {
                     voice::Target::Chat(agent.id.clone()),
                     voice::Recipient::chat(agent),
                     id(format!("chat-mic:{terminal}")),
+                    voice::MIC,
                     cx.reduce_motion(),
                 )
             })
