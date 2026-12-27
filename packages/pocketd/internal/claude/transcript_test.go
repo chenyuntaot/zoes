@@ -37,6 +37,8 @@ func TestMap(t *testing.T) {
 		{"clear", `{"type":"user","message":{"content":"<command-name>/clear</command-name>\n<command-args></command-args>"}}`, nil},
 		{"local command", `{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}`, nil},
 		{"typed slash command", `{"type":"user","message":{"content":"/compact"}}`, nil},
+		{"space after slash", `{"type":"user","message":{"content":"/ hello"}}`, []string{"user"}},
+		{"figure space after slash", `{"type":"user","message":{"content":"/\u2007grill\u2011me test"}}`, []string{"user"}},
 		{"prompt starting with a path", `{"type":"user","message":{"content":"/tmp/x.txt is empty"}}`, []string{"user"}},
 		{"bash mode input", `{"type":"user","uuid":"b1","message":{"content":"<bash-input>echo hi</bash-input>"}}`, []string{"user", "tool_start"}},
 		{"bash mode output", `{"type":"user","parentUuid":"b1","message":{"content":"<bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr>"}}`, []string{"tool_end"}},
