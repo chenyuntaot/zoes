@@ -409,8 +409,8 @@ pub(crate) struct ChatComposer {
     /// The provider last added to, confirmed in a toast until its timer hides it.
     added: Option<(String, Task<()>)>,
     side: Side,
-    /// How many diff lines; none for a file's selection.
-    about: Option<usize>,
+    /// What the placeholder says: how many diff lines, none for a file's selection, and in which language.
+    about: (Option<usize>, i18n::Locale),
     /// Last drawn bounds, which the agent menu avoids.
     card: Rc<Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
@@ -446,7 +446,7 @@ impl ChatComposer {
             file: None,
             added: None,
             side: Side::default(),
-            about: None,
+            about: (None, i18n::current()),
             card: Rc::default(),
             _subs: subs,
         }
@@ -469,11 +469,11 @@ impl ChatComposer {
     }
 
     pub(crate) fn asks_about(&self, lines: Option<usize>) -> bool {
-        self.about == lines
+        self.about == (lines, i18n::current())
     }
 
     pub(crate) fn ask_about(&mut self, lines: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.about = lines;
+        self.about = (lines, i18n::current());
         self.input.update(cx, |s, cx| s.set_placeholder(placeholder(lines), window, cx));
     }
 
