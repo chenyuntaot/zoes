@@ -463,7 +463,8 @@ impl ChatComposer {
         self.input.read(cx).value().to_string()
     }
 
-    pub(crate) fn clear_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = false;
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
     }
 
@@ -501,12 +502,11 @@ impl ChatComposer {
     }
 
     pub(crate) fn reset(&mut self, forget_target: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = false;
         (self.file, self.pill) = (None, None);
         if forget_target {
             self.target = None;
         }
-        self.clear_question(window, cx);
+        self.start_over(window, cx);
         cx.notify();
     }
 

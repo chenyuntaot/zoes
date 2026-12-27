@@ -691,7 +691,7 @@ impl DiffPane {
 
     fn select_line(&mut self, i: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.pick.press(&self.view.lines, i, extend) {
-            self.chat.update(cx, |c, cx| c.clear_question(window, cx));
+            self.chat.update(cx, |c, cx| c.start_over(window, cx));
         }
         cx.emit(DiffEvent::Claimed);
         cx.notify();
@@ -730,7 +730,7 @@ impl DiffPane {
     pub(crate) fn open_composer(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.pick.open(&self.view.lines, i) {
             self.floating.x = None;
-            self.chat.update(cx, |c, cx| c.clear_question(window, cx));
+            self.chat.update(cx, |c, cx| c.start_over(window, cx));
         }
         self.floating.motion = Motion::Still;
         if let Some((_, last)) = self.view.picked_rows() {
