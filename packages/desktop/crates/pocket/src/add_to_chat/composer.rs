@@ -119,6 +119,13 @@ impl ChatComposer {
             .child(dismiss)
             .child(add);
         let drawn = self.card.clone();
+        let follow = self.menu;
+        let track = move |bounds, window: &mut Window, _: &mut App| {
+            // The menu is placed by the last frame's bounds, so it needs another once the box moves.
+            if drawn.replace(bounds) != bounds && follow {
+                window.request_animation_frame();
+            }
+        };
         div()
             .relative()
             .flex()
@@ -135,7 +142,7 @@ impl ChatComposer {
                     cx.emit(ChatEvent::Cancel);
                 }
             }))
-            .child(canvas(move |bounds, _, _| drawn.set(bounds), |_, _, _, _| {}).absolute().size_full().top_0().left_0())
+            .child(canvas(track, |_, _, _, _| {}).absolute().size_full().top_0().left_0())
             .children(quote.map(quoted))
             .child(field)
             .child(foot)

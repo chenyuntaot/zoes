@@ -6,7 +6,7 @@ pub(crate) mod toast;
 use crate::actions::AddToChat;
 use crate::chat::Route;
 use crate::desktop::Desktop;
-use crate::git_ui::diff::detail::is_preview;
+use crate::git_ui::diff::detail::{CHANGES_PREVIEW, Mode, is_preview};
 use crate::git_ui::diff::{DiffView, Offer, ordered, span};
 use crate::modals::new_session::may_start;
 use crate::region::notify_after_draw;
@@ -581,7 +581,8 @@ impl Desktop {
         let pane = self.diff.drafting;
         self.diff.view(pane, cx)?.pick.offer()?;
         let shown = match is_preview(pane) {
-            true => self.preview_live(pane, cx),
+            // A narrow Changes panel keeps its preview but doesn't draw it.
+            true => self.preview_live(pane, cx) && !(pane == CHANGES_PREVIEW && self.changes.read(cx).mode == Mode::Narrow),
             false => matches!(self.pane_tab(pane, cx), Some(Tab::Doc(Doc::Diff(_) | Doc::CompareFile { .. }))),
         };
         (shown && self.panes_on_screen(cx)).then_some(pane)
