@@ -949,6 +949,7 @@ impl Render for Desktop {
                     || this.escape_composer_menu(cx)
                     || this.inbox(cx).update(cx, |i, cx| i.cancel_reply(cx))
                     || this.close_menus(cx)
+                    || this.escape_ask(window, cx)
                     || this.chat_escape_dock(cx)
                     || this.chat_close_find(window, cx)
                     || this.session_panel_escape(window, cx)

@@ -53,8 +53,8 @@ impl Desktop {
 }
 
 impl Render for ChatComposer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().children(self.pill_view(cx)).children(self.popover(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().absolute().children(self.pill_view(cx)).children(self.popover(window, cx))
     }
 }
 
@@ -91,14 +91,16 @@ impl ChatComposer {
         )
     }
 
-    fn popover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn popover(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (at, quote) = self.file.as_ref()?;
-        let card = self.card(quote, true, cx).w(px(420.)).occlude().on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            // The agent menu floats outside the card, so a press in it lands here too.
-            if !this.menu {
-                cx.emit(ChatEvent::Cancel);
-            }
-        }));
+        let card = ui::pop(self.card(Some(quote), false, window, cx)).rounded(px(18.)).w(px(420.)).occlude().on_mouse_down_out(cx.listener(
+            |this, _: &MouseDownEvent, _, cx| {
+                // The agent menu floats outside the card, so a press in it lands here too.
+                if !this.menu {
+                    cx.emit(ChatEvent::Cancel);
+                }
+            },
+        ));
         Some(deferred(anchored().position(*at + point(px(0.), px(8.))).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2))
     }
 }

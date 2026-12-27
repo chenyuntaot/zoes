@@ -42,6 +42,23 @@ fn subtitle(agent: &str, note: &str) -> String {
     if note.is_empty() { agent.to_string() } else { format!("{agent} · {note}") }
 }
 
+const MENU_GAP: Pixels = px(6.);
+const WINDOW_MARGIN: Pixels = px(8.);
+const LIST_HEIGHT: Pixels = px(260.);
+const AROUND_LIST: Pixels = px(74.);
+
+/// The menu's corner, its place and its list's height, never covering `card`: over it where the menu fits or has more room, else under.
+fn menu_spot(card: Bounds<Pixels>, window: Size<Pixels>) -> (Anchor, Point<Pixels>, Pixels) {
+    let around = MENU_GAP + WINDOW_MARGIN + AROUND_LIST;
+    let (over, under) = (card.top() - around, window.height - card.bottom() - around);
+    let list = |room: Pixels| room.max(px(0.)).min(LIST_HEIGHT);
+    if over >= LIST_HEIGHT || over >= under {
+        (Anchor::BottomLeft, point(card.left(), card.top() - MENU_GAP), list(over))
+    } else {
+        (Anchor::TopLeft, point(card.left(), card.bottom() + MENU_GAP), list(under))
+    }
+}
+
 impl ChatComposer {
     fn highlighted_row(&self, total: usize) -> usize {
         self.highlight.min(total)
@@ -120,177 +137,179 @@ impl ChatComposer {
         })
     }
 
-    pub(super) fn target_picker(&self, chosen: Option<&Choice>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn target_picker(&self, chosen: Option<&Choice>, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.menu;
         let pill = ui::popover_trigger(
             div()
                 .id("chat-target")
-                .h(px(32.))
-                .px(px(12.))
+                .h(px(30.))
+                .min_w_0()
+                .px(px(9.))
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap(px(7.))
-                .rounded(px(16.))
-                .bg(FILL_3)
+                .rounded(px(15.))
                 .cursor_pointer()
-                .hover(|s| s.bg(FILL_4))
-                .when(open, |d| d.bg(FILL_4))
-                .text_size(px(13.)),
+                .hover(|s| s.bg(FILL_3))
+                .when(open, |d| d.bg(FILL_4)),
             open,
             cx.listener(|this, _: &MouseDownEvent, window, cx| this.open_menu(window, cx)),
         );
         let pill = match chosen {
-            Some(c) => pill
-                .child(provider_icon(&c.provider, 13., TEXT))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(self.side.agent_name(&c.provider)))
-                .child(div().text_color(TEXT_6).child("·"))
-                .child(div().max_w(px(160.)).truncate().text_color(TEXT_2).child(c.title.clone())),
-            None => pill.text_color(TEXT_2).child("No agent"),
+            Some(c) => {
+                let name = div().font_weight(FontWeight::SEMIBOLD).child(self.side.agent_name(&c.provider));
+                pill.child(provider_icon(&c.provider, 14., TEXT)).map(|d| match narrow {
+                    true => d.child(name.min_w_0().truncate()),
+                    false => d.child(name.flex_none()).child(div().min_w_0().truncate().text_color(TEXT_2).child(c.title.clone())),
+                })
+            }
+            None => pill.text_color(TEXT_2).child(div().min_w_0().truncate().child(i18n::t("No agent").to_string())),
         };
-        let menu = open.then(|| {
-            let query = self.search.read(cx).value();
-            let words = words(&query);
-            let rows = self.rows(cx);
-            let highlight = self.highlighted_row(rows.len());
-            let picked = chosen.map(|c| c.id.clone());
-            let items = rows.iter().enumerate().map(|(i, c)| {
-                let id = c.id.clone();
-                let shortcut = if picked.as_ref() == Some(&c.id) {
-                    icon("check", 14., TEXT).into_any_element()
-                } else if jump_target(&rows, i + 1).is_some() {
-                    ui::kbd(&format!("⌘{}", i + 1)).into_any_element()
-                } else {
-                    div().into_any_element()
-                };
-                div()
-                    .id(("chat-choice", i))
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .when(i == highlight, |d| d.bg(FILL_3))
-                    .child(provider_icon(&c.provider, 15., TEXT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(marked(c.title.clone(), &words)))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(TEXT_3)
-                                    .child(marked(subtitle(&self.side.agent_name(&c.provider), &c.note), &words)),
-                            ),
-                    )
-                    .child(shortcut)
-                    .when(!c.ready, |d| d.opacity(0.5))
-                    .when(c.ready, |d| {
-                        d.cursor_pointer()
-                            .on_mouse_move(Self::highlight_on_hover(i, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_target(id.clone(), window, cx)))
-                    })
-            });
-            let empty = (rows.is_empty() && !words.is_empty()).then(|| {
-                div().px(px(10.)).pt(px(10.)).pb(px(6.)).text_size(px(12.5)).text_color(TEXT_3).child(format!("No session matches “{}”.", query.trim()))
-            });
-            let new = div()
-                .id("chat-new-session")
-                .h(px(34.))
-                .px(px(10.))
-                .flex()
+        pill.child(icon("chevron-down", 12., TEXT_3))
+    }
+
+    pub(super) fn agent_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (anchor, at, list_height) = menu_spot(self.card.get(), window.viewport_size());
+        let query = self.search.read(cx).value();
+        let words = words(&query);
+        let rows = self.rows(cx);
+        let highlight = self.highlighted_row(rows.len());
+        let picked = self.side.chosen().map(|c| c.id.clone());
+        let items = rows.iter().enumerate().map(|(i, c)| {
+            let id = c.id.clone();
+            let shortcut = if picked.as_ref() == Some(&c.id) {
+                icon("check", 14., TEXT).into_any_element()
+            } else if jump_target(&rows, i + 1).is_some() {
+                ui::kbd(&format!("⌘{}", i + 1)).into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            div()
+                .id(("chat-choice", i))
                 .flex_none()
+                .px(px(10.))
+                .py(px(7.))
+                .flex()
                 .items_center()
                 .gap(px(10.))
                 .rounded(px(8.))
-                .cursor_pointer()
-                .when(highlight == rows.len(), |d| d.bg(FILL_3))
                 .text_size(px(13.))
-                .child(icon("plus", 15., TEXT_2))
-                .child("New session…")
-                .on_mouse_move(Self::highlight_on_hover(rows.len(), cx))
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChatEvent::NewSession)));
-            let search = div()
-                .h(px(42.))
-                .px(px(14.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .border_b(px(0.5))
-                .border_color(SEPARATOR)
-                .child(icon("search", 14., TEXT_3))
-                .child(div().flex_1().text_size(px(13.)).child(Input::new(&self.search).appearance(false).p_0().text_size(px(13.))));
-            let keys = div()
-                .h(px(32.))
-                .px(px(14.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(14.))
-                .border_t(px(0.5))
-                .border_color(SEPARATOR)
-                .text_size(px(11.))
-                .text_color(TEXT_3)
-                .child(hint("↑↓", "Move"))
-                .child(hint("↵", "Choose"))
-                .child(hint("⌘1–9", "Jump"))
-                .child(hint("esc", "Close"));
-            deferred(
-                anchored().anchor(Anchor::BottomLeft).offset(point(px(0.), px(-6.))).snap_to_window_with_margin(px(8.)).child(ui::menu_in(
-                    "chat-menu-in",
-                    ui::pop(div().id("chat-menu"))
-                        .w(px(360.))
-                        .overflow_hidden()
+                .when(i == highlight, |d| d.bg(FILL_3))
+                .child(provider_icon(&c.provider, 15., TEXT))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .occlude()
-                        .capture_key_down(cx.listener(Self::on_menu_key))
-                        // ⌘1–9 jump to a tab elsewhere; here they pick the nth row.
-                        .on_action(cx.listener(|this, a: &JumpToTab, window, cx| {
-                            if let Some(id) = jump_target(&this.rows(cx), a.0).map(|c| c.id.clone()) {
-                                this.pick_target(id, window, cx);
-                            }
-                        }))
-                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.menu = false;
-                            cx.notify();
-                            cx.emit(ChatEvent::MenuDismissed);
-                        }))
-                        .child(search)
+                        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(marked(c.title.clone(), &words)))
                         .child(
                             div()
-                                .id("chat-menu-list")
-                                .max_h(px(260.))
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
-                                .p(px(5.))
-                                .flex()
-                                .flex_col()
-                                .children(items)
-                                .children(empty)
-                                .child(new),
-                        )
-                        .child(keys),
-                )),
-            )
-            // Above the file's popover (2), which holds this picker: under it, the menu is hidden yet still takes clicks.
-            .with_priority(3)
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_3)
+                                .child(marked(subtitle(&self.side.agent_name(&c.provider), &c.note), &words)),
+                        ),
+                )
+                .child(shortcut)
+                .when(!c.ready, |d| d.opacity(0.5))
+                .when(c.ready, |d| {
+                    d.cursor_pointer()
+                        .on_mouse_move(Self::highlight_on_hover(i, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_target(id.clone(), window, cx)))
+                })
         });
-        div().relative().child(pill.child(icon("chevron-down", 12., TEXT_3))).children(menu)
+        let empty = (rows.is_empty() && !words.is_empty())
+            .then(|| div().px(px(10.)).pt(px(10.)).pb(px(6.)).text_size(px(12.5)).text_color(TEXT_3).child(format!("No session matches “{}”.", query.trim())));
+        let new = div()
+            .id("chat-new-session")
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(highlight == rows.len(), |d| d.bg(FILL_3))
+            .text_size(px(13.))
+            .child(icon("plus", 15., TEXT_2))
+            .child("New session…")
+            .on_mouse_move(Self::highlight_on_hover(rows.len(), cx))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChatEvent::NewSession)));
+        let search = div()
+            .h(px(42.))
+            .px(px(14.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .border_b(px(0.5))
+            .border_color(SEPARATOR)
+            .child(icon("search", 14., TEXT_3))
+            .child(div().flex_1().text_size(px(13.)).child(Input::new(&self.search).appearance(false).p_0().text_size(px(13.))));
+        let keys = div()
+            .h(px(32.))
+            .px(px(14.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.))
+            .border_t(px(0.5))
+            .border_color(SEPARATOR)
+            .text_size(px(11.))
+            .text_color(TEXT_3)
+            .child(hint("↑↓", "Move"))
+            .child(hint("↵", "Choose"))
+            .child(hint("⌘1–9", "Jump"))
+            .child(hint("esc", "Close"));
+        deferred(
+            anchored().anchor(anchor).position(at).snap_to_window_with_margin(WINDOW_MARGIN).child(ui::menu_in(
+                "chat-menu-in",
+                ui::pop(div().id("chat-menu"))
+                    .w(px(360.))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .occlude()
+                    .capture_key_down(cx.listener(Self::on_menu_key))
+                    // ⌘1–9 jump to a tab elsewhere; here they pick the nth row.
+                    .on_action(cx.listener(|this, a: &JumpToTab, window, cx| {
+                        if let Some(id) = jump_target(&this.rows(cx), a.0).map(|c| c.id.clone()) {
+                            this.pick_target(id, window, cx);
+                        }
+                    }))
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.menu = false;
+                        cx.notify();
+                        cx.emit(ChatEvent::MenuDismissed);
+                    }))
+                    .child(search)
+                    .child(
+                        div()
+                            .id("chat-menu-list")
+                            .max_h(list_height)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .p(px(5.))
+                            .flex()
+                            .flex_col()
+                            .children(items)
+                            .children(empty)
+                            .child(new),
+                    )
+                    .child(keys),
+            )),
+        )
+        // Above the file's popover (2), which holds this menu: under it, the menu is hidden yet still takes clicks.
+        .with_priority(3)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, first_row, jump_target, matching, next_ready, subtitle, words};
+    use super::{Choice, first_row, jump_target, matching, menu_spot, next_ready, subtitle, words};
+    use gpui_kit::{Anchor, Bounds, point, px, size};
 
     fn choice(id: &str, provider: &str, title: &str, ready: bool) -> Choice {
         Choice { id: id.into(), provider: provider.into(), title: title.into(), note: String::new(), ready }
@@ -354,6 +373,15 @@ mod tests {
         let rows = matching(&many, &[], agent);
         assert!(jump_target(&rows, 9).is_some());
         assert!(jump_target(&rows, 10).is_none());
+    }
+
+    #[test]
+    fn the_menu_keeps_off_the_box_and_shrinks_to_the_room_beside_it() {
+        let card = |top: f32, height: f32| Bounds { origin: point(px(200.), px(top)), size: size(px(480.), px(height)) };
+        let window = size(px(1440.), px(900.));
+        assert_eq!(menu_spot(card(500., 82.), window), (Anchor::BottomLeft, point(px(200.), px(494.)), px(260.)));
+        assert_eq!(menu_spot(card(100., 82.), window), (Anchor::TopLeft, point(px(200.), px(188.)), px(260.)));
+        assert_eq!(menu_spot(card(300., 236.), size(px(1440.), px(700.))), (Anchor::BottomLeft, point(px(200.), px(294.)), px(212.)));
     }
 
     #[test]

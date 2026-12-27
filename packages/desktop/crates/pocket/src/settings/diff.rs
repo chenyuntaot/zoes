@@ -77,7 +77,7 @@ impl Settings {
     fn diff_preview(&self, setting: &'static Setting) -> Div {
         let lines = preview_lines(diff::options(&self.store.diff));
         let side = |i: Option<usize>| match i {
-            Some(i) => code(&lines[i], None, vec![lines[i].new.or(lines[i].old)], false).flex_1().min_w_0(),
+            Some(i) => code(&lines[i], None, vec![lines[i].new.or(lines[i].old)], None).flex_1().min_w_0(),
             None => div().flex_1().bg(FILL_1),
         };
         let rows: Vec<Div> = if self.store.diff.split {
@@ -90,7 +90,7 @@ impl Settings {
                 .collect()
         } else {
             (0..lines.len())
-                .map(|i| if lines[i].kind == Kind::Hunk { hunk(&lines, i) } else { code(&lines[i], None, vec![lines[i].new.or(lines[i].old)], false) })
+                .map(|i| if lines[i].kind == Kind::Hunk { hunk(&lines, i) } else { code(&lines[i], None, vec![lines[i].new.or(lines[i].old)], None) })
                 .collect()
         };
         div()

@@ -6,7 +6,8 @@ pub(crate) mod toast;
 use crate::actions::AddToChat;
 use crate::chat::Route;
 use crate::desktop::Desktop;
-use crate::git_ui::diff::{DiffView, ordered, span};
+use crate::git_ui::diff::detail::is_preview;
+use crate::git_ui::diff::{DiffView, Offer, ordered, span};
 use crate::modals::new_session::may_start;
 use crate::region::notify_after_draw;
 use crate::sidebar::in_tree;
@@ -15,11 +16,15 @@ use crate::syntax::language_for;
 use crate::util::basename;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
+use workspace::tree::PaneId;
 use workspace::{Doc, Tab};
 
+const MAX_ROWS: usize = 8;
 const ADDED_TOAST: Duration = Duration::from_millis(2600);
 /// A return in the same write as the paste reads as part of the paste to some agents.
 pub(crate) const SEND_AFTER: Duration = Duration::from_millis(80);
@@ -352,6 +357,14 @@ pub fn target_for(to: &str, picked: Option<&str>, focused: Option<&str>, recent:
     }
 }
 
+fn placeholder(lines: Option<usize>) -> String {
+    match lines {
+        None => i18n::t("Ask about this selection…").into(),
+        Some(1) => i18n::t("Ask about this line…").into(),
+        Some(n) => i18n::tf("Ask about these {} lines…", &[&n.to_string()]),
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub(crate) struct Side {
     pub choices: Vec<Choice>,
@@ -360,6 +373,10 @@ pub(crate) struct Side {
 }
 
 impl Side {
+    fn chosen(&self) -> Option<&Choice> {
+        self.choices.iter().find(|c| Some(&c.id) == self.target.as_ref())
+    }
+
     fn agent_name(&self, provider: &str) -> String {
         self.names.get(provider).cloned().unwrap_or_else(|| theme::provider_name(provider).into())
     }
@@ -368,6 +385,8 @@ impl Side {
 pub(crate) enum ChatEvent {
     Add,
     Cancel,
+    /// A press outside the pill or the empty box, which moves focus itself.
+    Dismissed,
     NewSession,
     Asked,
     /// The menu closed on a press outside it, which may have left focus nowhere.
@@ -390,6 +409,10 @@ pub(crate) struct ChatComposer {
     /// The provider last added to, confirmed in a toast until its timer hides it.
     added: Option<(String, Task<()>)>,
     side: Side,
+    /// How many diff lines; none for a file's selection.
+    about: Option<usize>,
+    /// Last drawn bounds, which the agent menu avoids.
+    card: Rc<Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -397,7 +420,7 @@ impl EventEmitter<ChatEvent> for ChatComposer {}
 
 impl ChatComposer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Ask about this selection…").rows(2));
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder(None)).auto_grow(1, MAX_ROWS));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Send to…"));
         let subs = vec![
             cx.subscribe(&input, |_, _, ev: &InputEvent, cx| {
@@ -423,6 +446,8 @@ impl ChatComposer {
             file: None,
             added: None,
             side: Side::default(),
+            about: None,
+            card: Rc::default(),
             _subs: subs,
         }
     }
@@ -436,6 +461,19 @@ impl ChatComposer {
 
     pub(crate) fn question(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    pub(crate) fn clear_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+
+    pub(crate) fn asks_about(&self, lines: Option<usize>) -> bool {
+        self.about == lines
+    }
+
+    pub(crate) fn ask_about(&mut self, lines: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.about = lines;
+        self.input.update(cx, |s, cx| s.set_placeholder(placeholder(lines), window, cx));
     }
 
     pub(crate) fn file_quote(&self) -> Option<Quote> {
@@ -468,7 +506,7 @@ impl ChatComposer {
         if forget_target {
             self.target = None;
         }
-        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.clear_question(window, cx);
         cx.notify();
     }
 
@@ -495,6 +533,7 @@ impl ChatComposer {
 
     pub(crate) fn ask(&mut self, at: Point<Pixels>, quote: Quote, window: &mut Window, cx: &mut Context<Self>) {
         (self.file, self.menu) = (Some((at, quote)), false);
+        self.ask_about(None, window, cx);
         self.input.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);
@@ -507,6 +546,10 @@ impl ChatComposer {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
     pub(crate) fn search_focused(&self, window: &Window, cx: &App) -> bool {
         self.search.focus_handle(cx).is_focused(window)
     }
@@ -514,6 +557,12 @@ impl ChatComposer {
 
 impl Desktop {
     pub(crate) fn add_to_chat(&mut self, _: &AddToChat, window: &mut Window, cx: &mut Context<Self>) {
+        // A panel's preview isn't a pane, so it never has the focus.
+        let previewed = self.ask_pane(cx).filter(|p| is_preview(*p));
+        let pill = |p: PaneId| self.diff.view(p, cx).filter(|v| v.pick.offer() == Some(Offer::Pill))?.pick.last().map(|i| (p, i));
+        if let Some((pane, i)) = previewed.and_then(pill) {
+            return self.open_composer(pane, i, window, cx);
+        }
         let pane = self.focused_pane(cx);
         match self.pane_tab(pane, cx) {
             Some(Tab::Doc(Doc::Diff(_) | Doc::CompareFile { .. })) => {
@@ -526,6 +575,25 @@ impl Desktop {
             Some(Tab::Term(terminal)) if self.chat_shown(&terminal) => self.quote_chat_selection(&terminal, window, cx),
             _ => {}
         }
+    }
+
+    fn ask_pane(&self, cx: &App) -> Option<PaneId> {
+        let pane = self.diff.drafting;
+        self.diff.view(pane, cx)?.pick.offer()?;
+        let shown = match is_preview(pane) {
+            true => self.preview_live(pane, cx),
+            false => matches!(self.pane_tab(pane, cx), Some(Tab::Doc(Doc::Diff(_) | Doc::CompareFile { .. }))),
+        };
+        (shown && self.panes_on_screen(cx)).then_some(pane)
+    }
+
+    /// Esc drops the picked lines from outside the box too, unless something else that takes keys has the focus.
+    pub(crate) fn escape_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let asking = self.root.is_focused(window) && self.ask_pane(cx).is_some();
+        if asking {
+            self.cancel_chat(window, cx);
+        }
+        asking
     }
 
     pub(crate) fn chat_choices(&self, cx: &App) -> Vec<Choice> {
@@ -552,6 +620,15 @@ impl Desktop {
         match ev {
             ChatEvent::Add => self.add_to_input(window, cx),
             ChatEvent::Cancel => self.cancel_chat(window, cx),
+            // The press picked a line in another pane, so the box is about that one now.
+            ChatEvent::Dismissed if self.diff.view(self.diff.drafting, cx).is_some_and(|v| v.pick.held()) => {}
+            ChatEvent::Dismissed => {
+                let held = self.chat.read(cx).input_focused(window, cx);
+                self.drop_chat(window, cx);
+                if held {
+                    window.focus(&self.root, cx);
+                }
+            }
             ChatEvent::NewSession => self.chat_in_new_session(window, cx),
             ChatEvent::Asked => self.diff.cancel_draft(cx),
             ChatEvent::MenuDismissed => {
@@ -604,10 +681,14 @@ impl Desktop {
     }
 
     pub fn cancel_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_chat(window, cx);
+        window.focus(&self.root, cx);
+    }
+
+    fn drop_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diff.cancel_draft(cx);
         let ask = self.store.agents.chat_to() == "ask";
         self.chat.update(cx, |c, cx| c.reset(ask, window, cx));
-        window.focus(&self.root, cx);
         cx.notify();
     }
 
@@ -632,7 +713,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Choice, Part, Quote, choices, default_target, input_bytes, parts, quotes_in, split_quote, target_for};
+    use super::{Body, Choice, Part, Quote, choices, default_target, input_bytes, parts, placeholder, quotes_in, split_quote, target_for};
     use crate::status::{Card, Kind, Status};
 
     fn diff(lines: (usize, usize), removed: bool, text: &str) -> Quote {
@@ -707,6 +788,13 @@ mod tests {
     #[test]
     fn terminals_without_an_agent_are_not_offered() {
         assert_eq!(choices(vec![card("a", Status::Idle, Kind::NotAttached)], "main"), vec![]);
+    }
+
+    #[test]
+    fn the_empty_box_says_how_many_lines_it_asks_about() {
+        assert_eq!(placeholder(Some(1)), "Ask about this line…");
+        assert_eq!(placeholder(Some(3)), "Ask about these 3 lines…");
+        assert_eq!(placeholder(None), "Ask about this selection…");
     }
 
     #[test]

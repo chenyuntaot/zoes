@@ -425,7 +425,7 @@ fn preview(d: &Settings, setting: &'static Setting) -> Div {
                 .overflow_hidden()
                 .bg(WINDOW_SOLID)
                 .child(div().pl(px(18.)).text_color(TEXT_3).child("hooks/use-restore-preview.ts"))
-                .children(lines.iter().map(|(l, spans)| code(l, Some(spans), Vec::new(), false))),
+                .children(lines.iter().map(|(l, spans)| code(l, Some(spans), Vec::new(), None))),
         )
 }
 

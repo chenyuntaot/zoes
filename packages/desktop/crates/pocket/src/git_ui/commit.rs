@@ -129,7 +129,7 @@ impl CommitView {
             Some(Row::Code(f, j)) => {
                 let d = &c.diffs[f];
                 let l = &d.lines[j];
-                let row = if l.kind == Kind::Hunk { hunk(&d.lines, j) } else { code(l, d.hl.get(j), vec![l.old, l.new], false) };
+                let row = if l.kind == Kind::Hunk { hunk(&d.lines, j) } else { code(l, d.hl.get(j), vec![l.old, l.new], None) };
                 row.w_full().into_any_element()
             }
             None => Empty.into_any_element(),

@@ -1,4 +1,4 @@
-use super::{LINE, LN, MARK};
+use super::{LINE, LN, MARK, ROW_GROUP};
 use crate::syntax::Spans;
 use git::{Kind, Line};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,6 +14,30 @@ fn colors(kind: Kind) -> (Option<Token>, Token, &'static str) {
     }
 }
 
+/// How a picked line sits in its column's run of picked lines, which rounds its outer corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Picked {
+    pub(super) first: bool,
+    pub(super) last: bool,
+}
+
+/// How far the picked tint reaches into the sign column, so the text keeps its place and still gets air.
+const INSET: f32 = 6.;
+const PICK_RADIUS: f32 = 7.;
+
+/// Opaque, even over a glass pane, so the row's green or red doesn't show under it.
+fn pick_fill() -> Hsla {
+    let pane = crate::panels::pane_fill();
+    let base = if pane.a < 1. { WINDOW_SOLID.into() } else { pane };
+    base.blend(Hsla::from(INDIGO).opacity(if is_dark() { 0.26 } else { 0.17 }))
+}
+
+/// `INDIGO` as text: at its own lightness it's too faint for a line number.
+fn pick_ink() -> Hsla {
+    let c = Hsla::from(INDIGO);
+    Hsla { l: if is_dark() { c.l.max(0.84) } else { c.l.min(0.52) }, ..c }
+}
+
 fn number(n: Option<usize>, picked: bool) -> Div {
     div()
         .w(px(LN))
@@ -21,7 +45,7 @@ fn number(n: Option<usize>, picked: bool) -> Div {
         .pr(px(8.))
         .flex()
         .justify_end()
-        .text_color(if picked { ACCENT } else { TEXT_5 })
+        .map(|d| if picked { d.text_color(pick_ink()) } else { d.text_color(TEXT_5).group_hover(ROW_GROUP, |s| s.text_color(TEXT_2)) })
         .child(n.map(|n| n.to_string()).unwrap_or_default())
 }
 
@@ -57,41 +81,35 @@ pub(super) fn fold_start(lines: &[Line], i: usize) -> Option<usize> {
     (hidden > 0).then(|| git::hunk_start(&lines[i].text, '+') - hidden)
 }
 
-pub(crate) fn code(l: &Line, hl: Option<&Spans>, numbers: Vec<Option<usize>>, picked: bool) -> Div {
+/// A line of the diff. Picked, its text reads as selected and the line's green or red stays around it.
+pub(crate) fn code(l: &Line, hl: Option<&Spans>, numbers: Vec<Option<usize>>, picked: Option<Picked>) -> Div {
     let (bg, fg, sign) = colors(l.kind);
-    let bg = if picked { Some(if l.kind == Kind::Context { ACCENT_TINT } else { ACCENT_BG }) } else { bg };
-    div()
-        .relative()
-        .min_h(px(LINE))
+    let spans = hl.cloned().unwrap_or_default();
+    let mark = if picked.is_some() { MARK - INSET } else { MARK };
+    let gutter = div()
         .flex()
-        .items_start()
-        .when_some(bg, |d, bg| d.bg(bg))
-        .when(picked, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(ACCENT_FILL)))
-        .children(numbers.into_iter().map(|n| number(n, picked)))
-        .child(div().w(px(MARK)).flex_none().text_color(fg).child(sign))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pr(px(16.))
-                .text_color(TEXT_BODY)
-                .child(StyledText::new(SharedString::from(l.text.clone())).with_highlights(hl.cloned().unwrap_or_default())),
-        )
-}
-
-pub(super) fn add_button(left: f32) -> Div {
-    div()
-        .absolute()
-        .left(px(left))
-        .top(px(1.))
-        .size(px(20.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .bg(ACCENT)
-        .shadow(vec![ui::shadow(ACCENT_GLOW, 1., 3.)])
-        .child(icon("plus", 13., WHITE))
+        .flex_none()
+        .children(numbers.into_iter().map(|n| number(n, picked.is_some())))
+        .child(div().w(px(mark)).flex_none().text_color(fg).child(sign));
+    let text = |spans: Spans| div().flex_1().min_w_0().child(StyledText::new(SharedString::from(l.text.clone())).with_highlights(spans));
+    let row = div().min_h(px(LINE)).flex().items_start().when_some(bg, |d, bg| d.bg(bg)).child(gutter);
+    match picked {
+        None => row.child(text(spans).pr(px(16.)).text_color(TEXT_BODY)),
+        Some(Picked { first, last }) => {
+            let plain = spans.into_iter().map(|(r, s)| (r, HighlightStyle { background_color: None, ..s })).collect();
+            row.child(
+                text(plain)
+                    .self_stretch()
+                    .pl(px(INSET))
+                    .pr(px(INSET))
+                    .mr(px(16. - INSET))
+                    .bg(pick_fill())
+                    .text_color(TEXT)
+                    .when(first, |d| d.rounded_t(px(PICK_RADIUS)))
+                    .when(last, |d| d.rounded_b(px(PICK_RADIUS))),
+            )
+        }
+    }
 }
 
 #[cfg(test)]

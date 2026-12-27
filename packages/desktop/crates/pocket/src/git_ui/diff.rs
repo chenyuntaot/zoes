@@ -1,10 +1,12 @@
 pub(crate) mod detail;
 use detail::Mode;
+mod float;
+use float::{Float, Motion};
 mod row;
-use row::{add_button, fold_start};
+use row::{Picked, fold_start};
 pub(crate) use row::{code, hunk};
 
-use crate::add_to_chat::{Body, ChatComposer, Quote};
+use crate::add_to_chat::{Body, ChatComposer, ChatEvent, Quote};
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{doc_bar, empty};
 use crate::explorer::preview::image_format;
@@ -13,12 +15,14 @@ use crate::syntax::{Spans, language_for, line_spans};
 use crate::util::{ago_long, now_ms};
 use git::github::Thread;
 use git::{self, Kind, Line};
-use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 use theme::*;
 use ui::{self, Segment};
 use workspace::tree::PaneId;
@@ -31,6 +35,8 @@ pub(crate) const ROW: f32 = 22.;
 const LN: f32 = 34.;
 const MARK: f32 = 16.;
 const LINE: f32 = 20.;
+/// The hover group of a line that can be picked.
+const ROW_GROUP: &str = "diff-line";
 
 /// Styles `d` as code in the chosen code font at `size` points, its lines never shorter than a row.
 pub(crate) fn code_text(d: Div, size: u32) -> Div {
@@ -169,7 +175,6 @@ pub fn highlights(lines: &[Line], old: &[Spans], new: &[Spans]) -> Vec<Spans> {
 pub enum Row {
     Unified(usize),
     Split(Option<usize>, Option<usize>),
-    Composer,
     /// The review thread pinned at this index.
     Thread(usize),
 }
@@ -196,23 +201,46 @@ fn pinned(lines: &[Line], pin: &Pin) -> Option<usize> {
     })
 }
 
-/// Lays out the diff, with the composer and then the pinned threads under the row holding their line.
-fn rows(lines: &[Line], split: bool, composer: Option<usize>, pins: &[Pin]) -> Vec<Row> {
+impl Row {
+    fn line(self, old: bool) -> Option<usize> {
+        match self {
+            Row::Unified(i) => Some(i),
+            Row::Split(l, r) => {
+                if old {
+                    l
+                } else {
+                    r
+                }
+            }
+            Row::Thread(_) => None,
+        }
+    }
+
+    fn holds(self, picked: impl Fn(usize) -> bool) -> bool {
+        [true, false].into_iter().any(|old| self.line(old).is_some_and(&picked))
+    }
+}
+
+/// The first and last rows holding a line of `range`. In a split diff the last line needn't be on the last row.
+fn picked_rows(rows: &[Row], range: RangeInclusive<usize>) -> Option<(usize, usize)> {
+    let holds = |row: &Row| row.holds(|i| range.contains(&i));
+    Some((rows.iter().position(holds)?, rows.iter().rposition(holds)?))
+}
+
+fn run_ends(rows: &[Row], ix: usize, old: bool, picked: impl Fn(usize) -> bool) -> Picked {
+    let goes_on = |ix: Option<usize>| ix.and_then(|ix| rows.get(ix)?.line(old)).is_some_and(&picked);
+    Picked { first: !goes_on(ix.checked_sub(1)), last: !goes_on(Some(ix + 1)) }
+}
+
+/// Lays out the diff, with the pinned threads under the row holding their line.
+fn rows(lines: &[Line], split: bool, pins: &[Pin]) -> Vec<Row> {
     let base: Vec<Row> =
         if split { git::split(lines).into_iter().map(|(l, r)| Row::Split(l, r)).collect() } else { (0..lines.len()).map(Row::Unified).collect() };
     let at: Vec<Option<usize>> = pins.iter().map(|p| pinned(lines, p)).collect();
-    let mut out = Vec::with_capacity(base.len() + 1 + pins.len());
+    let mut out = Vec::with_capacity(base.len() + pins.len());
     for row in base {
         out.push(row);
-        let holds = |i: usize| match row {
-            Row::Unified(j) => j == i,
-            Row::Split(l, r) => l == Some(i) || r == Some(i),
-            Row::Composer | Row::Thread(_) => false,
-        };
-        if composer.is_some_and(holds) {
-            out.push(Row::Composer);
-        }
-        out.extend(at.iter().enumerate().filter(|(_, i)| i.is_some_and(holds)).map(|(k, _)| Row::Thread(k)));
+        out.extend(at.iter().enumerate().filter(|(_, i)| i.is_some_and(|i| row.holds(|j| j == i))).map(|(k, _)| Row::Thread(k)));
     }
     out
 }
@@ -246,6 +274,13 @@ fn remap(old: &[Line], new: &[Line], i: usize) -> Option<usize> {
 
 fn same_hunk(lines: &[Line], a: usize, b: usize) -> bool {
     !lines[a.min(b)..=a.max(b)].iter().any(|l| l.kind == Kind::Hunk)
+}
+
+/// What floats by the picked lines: the pill that offers to ask about them, or the box it turns into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Offer {
+    Pill,
+    Box,
 }
 
 /// The diff lines picked to ask about: `range` runs from where the pick started to where it ends.
@@ -282,18 +317,27 @@ impl Pick {
         moved
     }
 
-    /// Lets go of a held pick, opening the composer when it spans several lines; false when nothing was held.
+    /// Lets go of a held pick; false when nothing was held.
     pub fn release(&mut self) -> bool {
-        if !std::mem::take(&mut self.dragging) {
-            return false;
-        }
-        if self.range.is_some_and(|(a, b)| a != b) {
-            self.composing = true;
-        }
-        true
+        std::mem::take(&mut self.dragging)
     }
 
-    /// Opens the composer on the pick holding line `i`, or on `i` alone; true when the pick started afresh.
+    /// The box stays while a shift-drag stretches the pick; the pill waits for the release.
+    pub(crate) fn offer(&self) -> Option<Offer> {
+        self.range?;
+        match (self.composing, self.dragging) {
+            (true, _) => Some(Offer::Box),
+            (false, false) => Some(Offer::Pill),
+            (false, true) => None,
+        }
+    }
+
+    /// A press on a diff line picks it instead, so it's `dragging` by the time this is asked.
+    pub fn drops_on_outside_press(&self, typed: bool) -> bool {
+        !self.dragging && !(self.composing && typed)
+    }
+
+    /// Opens the box on the pick holding line `i`, or on `i` alone; true when the pick started afresh.
     pub fn open(&mut self, lines: &[Line], i: usize) -> bool {
         let fresh = !self.picked(lines, i);
         if fresh {
@@ -343,8 +387,8 @@ impl Pick {
         Some(Quote { path: path.to_string(), body: Body::Diff { lines: (lo, hi), removed, text } })
     }
 
-    pub fn composer_line(&self) -> Option<usize> {
-        self.last().filter(|_| self.composing && !self.dragging)
+    pub fn count(&self) -> usize {
+        self.range.map_or(0, |r| ordered(r).count())
     }
 }
 
@@ -413,7 +457,7 @@ impl DiffView {
 
     /// Rebuilds the rows; without `reset` only the rows that changed are remeasured and the scroll position stays.
     pub(crate) fn layout(&mut self, reset: bool, split: bool) {
-        let rows = rows(&self.lines, split, self.pick.composer_line(), &self.pins);
+        let rows = rows(&self.lines, split, &self.pins);
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -479,11 +523,8 @@ impl DiffView {
         }
     }
 
-    fn drop_pick(&mut self, split: bool) {
-        if self.pick != Pick::default() {
-            self.pick = Pick::default();
-            self.layout(false, split);
-        }
+    fn picked_rows(&self) -> Option<(usize, usize)> {
+        picked_rows(&self.rows, ordered(self.pick.range?))
     }
 
     fn thread_row(&self, id: &str) -> Option<usize> {
@@ -501,11 +542,15 @@ fn reveal_thread<'a>(reveal: &mut Option<String>, views: impl IntoIterator<Item 
     }
 }
 
-/// What a pane's composer and PR thread rows draw from: the entities that build them, which a row asks each time it renders.
+/// What a pane's PR thread rows draw from: the entity that builds them, which a row asks each time it renders, and their ids.
+type Threads = Option<(Entity<PrSide>, Vec<String>)>;
+
 #[derive(Default)]
-pub(crate) struct Cards {
-    pub(crate) composer: Option<(Entity<ChatComposer>, Quote)>,
-    pub(crate) threads: Option<(Entity<PrSide>, Vec<String>)>,
+struct Floating {
+    /// From the diff's left, by where the pointer let go of the pick.
+    x: Option<Pixels>,
+    motion: Motion,
+    drawn: Rc<Cell<Bounds<Pixels>>>,
 }
 
 pub(crate) enum DiffEvent {
@@ -538,15 +583,16 @@ pub struct DiffPane {
     mode: Mode,
     pub(crate) options: git::Options,
     pub(crate) code_size: u32,
-    pub(crate) cards: Cards,
+    threads: Threads,
     head: Option<Head>,
-    chat: Entity<TextareaState>,
+    chat: Entity<ChatComposer>,
+    floating: Floating,
 }
 
 impl EventEmitter<DiffEvent> for DiffPane {}
 
 impl DiffPane {
-    fn new(chat: Entity<TextareaState>) -> Self {
+    fn new(chat: Entity<ChatComposer>) -> Self {
         Self {
             view: DiffView::default(),
             split: false,
@@ -554,33 +600,29 @@ impl DiffPane {
             mode: Mode::Wide,
             options: git::Options::default(),
             code_size: 0,
-            cards: Cards::default(),
+            threads: None,
             head: None,
             chat,
+            floating: Floating::default(),
         }
     }
 
-    /// One side of a row: pressing picks its line, dragging or shift-clicking stretches the pick; "+" or a drag opens the composer.
-    fn cell(&self, id: &'static str, i: usize, numbers: Vec<Option<usize>>, add_at: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The side of the row at `ix` holding line `i`: pressing picks it, dragging or shift-clicking stretches the pick.
+    fn cell(&self, id: &'static str, ix: usize, i: usize, numbers: Vec<Option<usize>>, cx: &mut Context<Self>) -> Stateful<Div> {
         let v = &self.view;
         if v.lines[i].kind == Kind::Hunk {
             return self.fold(id, i, cx);
         }
-        let row = code(&v.lines[i], v.hl.get(i), numbers, v.pick.picked(&v.lines, i)).id((id, i));
+        let picked = |i: usize| v.pick.picked(&v.lines, i);
+        let ends = picked(i).then(|| run_ends(&v.rows, ix, id == "old", picked));
+        let row = code(&v.lines[i], v.hl.get(i), numbers, ends).id((id, i));
         if v.followed_file().is_none() {
             return row;
         }
-        let last = v.pick.last() == Some(i);
-        row.group("diff-line")
+        row.group(ROW_GROUP)
             .cursor_pointer()
-            .child(
-                add_button(add_at)
-                    .when(!last, |b| b.opacity(0.).group_hover("diff-line", |s| s.opacity(1.)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, window, cx| this.open_composer(i, window, cx))),
-            )
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.select_line(i, ev.modifiers.shift, window, cx)))
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| this.drag_to(i, ev.dragging(), window, cx)))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| this.drag_to(i, ev, window, cx)))
     }
 
     /// A hunk header; clicking it unfolds the lines hidden above it.
@@ -595,23 +637,19 @@ impl DiffPane {
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(&row) = self.view.rows.get(ix) else { return Empty.into_any_element() };
         match row {
-            Row::Unified(i) => self.cell("line", i, vec![self.view.lines[i].old, self.view.lines[i].new], 2. * LN - 10., cx).w_full().into_any_element(),
+            Row::Unified(i) => self.cell("line", ix, i, vec![self.view.lines[i].old, self.view.lines[i].new], cx).w_full().into_any_element(),
             Row::Split(Some(i), _) | Row::Split(None, Some(i)) if self.view.lines[i].kind == Kind::Hunk => self.fold("fold", i, cx).w_full().into_any_element(),
             Row::Split(l, r) => {
                 let lines = &self.view.lines;
                 let mut side = |id, i: Option<usize>, n: fn(&Line) -> Option<usize>| match i {
-                    Some(i) => self.cell(id, i, vec![n(&lines[i])], LN - 10., cx).flex_1().min_w_0(),
+                    Some(i) => self.cell(id, ix, i, vec![n(&lines[i])], cx).flex_1().min_w_0(),
                     None => div().id(id).flex_1().min_h(px(LINE)).bg(FILL_1),
                 };
                 let (old, new) = (side("old", l, |l| l.old), side("new", r, |l| l.new));
                 div().w_full().flex().child(old).child(new.border_l(px(1.)).border_color(SEPARATOR)).into_any_element()
             }
-            Row::Composer => {
-                let card = self.cards.composer.as_ref().map(|(chat, q)| chat.update(cx, |c, cx| c.card(q, false, cx)));
-                div().w_full().children(card.map(|c| c.mt(px(6.)).mb(px(10.)).mr(px(20.)).ml(px(self.card_margin())))).into_any_element()
-            }
             Row::Thread(k) => {
-                let thread = self.cards.threads.as_ref().and_then(|(pr, ids)| {
+                let thread = self.threads.as_ref().and_then(|(pr, ids)| {
                     let id = ids.get(k)?;
                     pr.update(cx, |p, cx| p.pinned_thread(k, id, cx))
                 });
@@ -653,41 +691,111 @@ impl DiffPane {
 
     fn select_line(&mut self, i: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.pick.press(&self.view.lines, i, extend) {
-            self.chat.update(cx, |s, cx| s.set_value("", window, cx));
+            self.chat.update(cx, |c, cx| c.clear_question(window, cx));
         }
-        self.view.layout(false, self.split);
         cx.emit(DiffEvent::Claimed);
         cx.notify();
     }
 
-    fn drag_to(&mut self, i: usize, pressed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !pressed && self.view.pick.held() {
-            return self.end_drag(window, cx);
+    fn drag_to(&mut self, i: usize, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !ev.dragging() && self.view.pick.held() {
+            return self.end_drag(ev.position, window, cx);
         }
         if self.view.pick.drag(&self.view.lines, i) {
             cx.notify();
         }
     }
 
-    fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn end_drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.view.pick.release() {
             return;
         }
-        self.view.layout(false, self.split);
         if self.view.pick.composing {
-            self.chat.update(cx, |s, cx| s.focus(window, cx));
+            self.chat.update(cx, |c, cx| c.focus_input(window, cx));
+        } else {
+            self.floating.x = Some(at.x - self.view.list.viewport_bounds().left() - px(40.));
+            self.floating.motion = Motion::PillIn(Instant::now());
         }
         cx.notify();
     }
 
+    fn grow_pill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view.pick.composing = true;
+        self.floating.motion = Motion::Grow { since: Instant::now(), from: self.floating.drawn.get() };
+        self.chat.update(cx, |c, cx| c.focus_input(window, cx));
+        cx.notify();
+    }
+
+    /// Opens the box from the keyboard on the pick holding line `i`, or on `i` alone, scrolling it into view.
     pub(crate) fn open_composer(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.pick.open(&self.view.lines, i) {
-            self.chat.update(cx, |s, cx| s.set_value("", window, cx));
+            self.floating.x = None;
+            self.chat.update(cx, |c, cx| c.clear_question(window, cx));
         }
-        self.view.layout(false, self.split);
-        self.chat.update(cx, |s, cx| s.focus(window, cx));
+        self.floating.motion = Motion::Still;
+        if let Some((_, last)) = self.view.picked_rows() {
+            self.view.list.scroll_to_reveal_item(last);
+        }
+        self.chat.update(cx, |c, cx| c.focus_input(window, cx));
         cx.emit(DiffEvent::Claimed);
         cx.notify();
+    }
+
+    fn pressed_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The agent menu floats outside the box, and a press outside it shuts only the menu.
+        if self.chat.read(cx).menu {
+            return;
+        }
+        // Once the press has landed: on a diff line it starts or stretches a pick.
+        cx.defer_in(window, |this, _, cx| {
+            let typed = !this.chat.read(cx).question(cx).trim().is_empty();
+            if this.view.pick.offer().is_some() && this.view.pick.drops_on_outside_press(typed) {
+                this.chat.update(cx, |_, cx| cx.emit(ChatEvent::Dismissed));
+            }
+        });
+    }
+
+    fn float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Float> {
+        let offer = self.view.pick.offer()?;
+        let rows = self.view.picked_rows()?;
+        let about = Some(self.view.pick.count());
+        if !self.chat.read(cx).asks_about(about) {
+            cx.defer_in(window, move |this, window, cx| this.chat.update(cx, |c, cx| c.ask_about(about, window, cx)));
+        }
+        let frame = self.floating.motion.frame(Instant::now(), cx.reduce_motion());
+        if frame.moving {
+            window.request_animation_frame();
+        }
+        let narrow = float::narrow(&self.view.list);
+        let content = match offer {
+            Offer::Pill => self
+                .chat
+                .update(cx, |c, cx| c.ask_pill(cx))
+                .block_mouse_except_scroll()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.grow_pill(window, cx))),
+            // While a shift-drag stretches the pick, the lines under the box still take the pointer.
+            Offer::Box => self
+                .chat
+                .update(cx, |c, cx| c.card(None, narrow, window, cx))
+                .id("diff-ask-box")
+                .w_full()
+                .when(!self.view.pick.dragging, |d| d.block_mouse_except_scroll()),
+        };
+        let content = content
+            .opacity(frame.content_opacity())
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.pressed_outside(window, cx)))
+            .into_any_element();
+        Some(Float {
+            content,
+            wide: offer == Offer::Box,
+            list: self.view.list.clone(),
+            rows,
+            x: self.floating.x.unwrap_or(px(self.card_margin() - 6.)),
+            motion: self.floating.motion,
+            frame,
+            drawn: self.floating.drawn.clone(),
+        })
     }
 }
 
@@ -731,7 +839,8 @@ impl DiffPane {
 }
 
 impl Render for DiffPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let float = self.view.images.is_none().then(|| self.float(window, cx)).flatten();
         let bar = self.head.as_ref().map(|head| self.bar(head, cx));
         let body = match self.view.images.clone() {
             Some(images) => image_sides(images).into_any_element(),
@@ -743,8 +852,8 @@ impl Render for DiffPane {
                     .min_h_0()
                     .overflow_hidden()
                     .child(rows.size_full())
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.end_drag(window, cx)))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.end_drag(window, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.end_drag(ev.position, window, cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.end_drag(ev.position, window, cx)))
                     .into_any_element()
             }
         };
@@ -756,7 +865,7 @@ impl Render for DiffPane {
                 changed
             })
         });
-        div().relative().flex_1().min_h_0().flex().flex_col().children(measure).children(bar).child(body)
+        div().relative().flex_1().min_h_0().flex().flex_col().children(measure).children(bar).child(body).children(float)
     }
 }
 
@@ -770,7 +879,7 @@ pub struct DiffState {
     pub(crate) panes: HashMap<PaneId, Slot>,
     pub(crate) split: bool,
     pub(crate) options: git::Options,
-    /// The pane whose pick the composer is about; `MAIN` is 0, so it's the default.
+    /// The pane whose pick the box is about; `MAIN` is 0, so it's the default.
     pub(crate) drafting: PaneId,
     /// The thread to scroll to once a pane lays it out.
     pub(crate) reveal: Option<String>,
@@ -839,12 +948,12 @@ impl DiffState {
         }
     }
 
-    /// Moves the composer to `pane`, dropping the pick another pane held.
+    /// Moves the box to `pane`, dropping the pick another pane held.
     pub fn draft_in(&mut self, pane: PaneId, cx: &mut App) {
         self.drafting = pane;
         for s in self.panes.iter().filter(|(p, _)| **p != pane).map(|(_, s)| s) {
             s.view.update(cx, |p, cx| {
-                p.view.drop_pick(p.split);
+                p.view.pick = Pick::default();
                 cx.notify();
             });
         }
@@ -854,7 +963,6 @@ impl DiffState {
         if let Some(entity) = self.get(self.drafting) {
             entity.update(cx, |p, cx| {
                 p.view.pick.cancel();
-                p.view.layout(false, p.split);
                 cx.notify();
             });
         }
@@ -893,7 +1001,7 @@ impl Desktop {
         let entity = match self.diff.get(pane) {
             Some(entity) => entity.clone(),
             None => {
-                let chat = self.chat.read(cx).input.clone();
+                let chat = self.chat.clone();
                 let entity = cx.new(|_| DiffPane::new(chat));
                 let sub = cx.subscribe(&entity, move |this, _, ev: &DiffEvent, cx| this.on_diff_pane(pane, ev, cx));
                 self.diff.panes.insert(pane, Slot { view: entity.clone(), _sub: sub });
@@ -959,9 +1067,9 @@ impl Desktop {
             At::Compare(_) => "Compare".to_string(),
         };
         let crumbs = std::iter::once(first).chain(dir).chain([name]).collect();
-        let cards = self.diff_cards(pane, cx);
+        let threads = self.diff_threads(pane, cx);
         let entity = self.diff_entity(pane, cx);
-        entity.update(cx, |p, _| (p.cards, p.head) = (cards, Some(Head { crumbs, meta, image })));
+        entity.update(cx, |p, _| (p.threads, p.head) = (threads, Some(Head { crumbs, meta, image })));
         entity.into_any_element()
     }
 
@@ -975,25 +1083,25 @@ impl Desktop {
             }
             self.load_diff(pane, cx);
         }
-        let cards = self.diff_cards(pane, cx);
+        let threads = self.diff_threads(pane, cx);
         let (entity, pref) = (self.diff_entity(pane, cx), self.diff.split);
         entity.update(cx, |p, _| {
             p.fit(pref, mode);
-            (p.cards, p.head) = (cards, None);
+            (p.threads, p.head) = (threads, None);
         });
         entity
     }
 
-    fn diff_cards(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Cards {
-        let Some(v) = self.diff.view(pane, cx) else { return Cards::default() };
-        let composing = v.rows.contains(&Row::Composer);
+    /// `pane`'s review threads. A pane with lines picked also gets the agents its pill and box offer.
+    fn diff_threads(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Threads {
+        let v = self.diff.view(pane, cx)?;
+        let picked = v.pick.range.is_some();
         let ids = v.pins.iter().map(|p| p.id.clone()).collect();
-        let composer = composing.then(|| self.diff.draft_quote(cx)).flatten().map(|q| {
+        if picked {
             let side = self.chat_side(cx);
             self.chat.update(cx, |c, cx| c.hand(side, cx));
-            (self.chat.clone(), q)
-        });
-        Cards { composer, threads: Some((self.pr.clone(), ids)) }
+        }
+        Some((self.pr.clone(), ids))
     }
 
     pub fn open_changes(&mut self, path: Option<String>, pin: bool, cx: &mut Context<Self>) {
@@ -1052,7 +1160,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{At, DiffLoad, DiffView, Pick, Pin, ROW, Row, changed, code_line, highlights, pins, remap, reveal_thread, rows};
+    use super::{
+        At, DiffLoad, DiffView, Offer, Pick, Picked, Pin, ROW, Row, changed, code_line, highlights, picked_rows, pins, remap, reveal_thread, rows, run_ends,
+    };
     use crate::add_to_chat::{Body, Quote};
     use git::github::Thread;
     use git::parse;
@@ -1115,18 +1225,44 @@ mod tests {
     }
 
     #[test]
-    fn releasing_a_stretched_pick_opens_the_composer() {
-        let mut pick = Pick { range: Some((1, 3)), dragging: true, composing: false };
-        assert!(pick.release());
-        assert_eq!(pick, Pick { range: Some((1, 3)), dragging: false, composing: true });
-        assert!(!pick.release());
+    fn the_pill_waits_for_the_release_then_shows_for_one_line_or_several() {
+        for range in [(1, 3), (2, 2)] {
+            let mut pick = Pick { range: Some(range), dragging: true, composing: false };
+            assert_eq!(pick.offer(), None);
+            assert!(pick.release());
+            assert_eq!(pick, Pick { range: Some(range), dragging: false, composing: false });
+            assert_eq!(pick.offer(), Some(Offer::Pill));
+            assert!(!pick.release());
+        }
     }
 
     #[test]
-    fn releasing_a_single_line_leaves_the_composer_closed() {
-        let mut pick = Pick { range: Some((2, 2)), dragging: true, composing: false };
-        assert!(pick.release());
-        assert_eq!(pick, Pick { range: Some((2, 2)), dragging: false, composing: false });
+    fn the_box_stays_while_a_shift_drag_stretches_the_pick() {
+        let open = Pick { range: Some((3, 1)), dragging: false, composing: true };
+        assert_eq!(open.offer(), Some(Offer::Box));
+        assert_eq!(Pick { dragging: true, ..open }.offer(), Some(Offer::Box));
+    }
+
+    #[test]
+    fn nothing_floats_without_picked_lines() {
+        assert_eq!(Pick::default().offer(), None);
+        assert_eq!(Pick { composing: true, ..Pick::default() }.offer(), None);
+    }
+
+    #[test]
+    fn a_press_outside_drops_the_pick_unless_a_question_is_typed() {
+        let open = Pick { range: Some((1, 1)), dragging: false, composing: true };
+        assert!(open.drops_on_outside_press(false));
+        assert!(!open.drops_on_outside_press(true));
+        assert!(Pick { composing: false, ..open }.drops_on_outside_press(false), "the pill");
+    }
+
+    #[test]
+    fn a_press_that_lands_on_a_diff_line_keeps_what_it_picked() {
+        let l = parse(DIFF);
+        let mut pick = Pick { range: Some((1, 1)), dragging: false, composing: true };
+        pick.press(&l, 3, true);
+        assert!(!pick.drops_on_outside_press(false));
     }
 
     #[test]
@@ -1138,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn plus_on_a_picked_line_opens_the_composer_for_the_whole_pick() {
+    fn opening_on_a_picked_line_asks_about_the_whole_pick() {
         let l = parse(DIFF);
         let mut pick = Pick { range: Some((1, 3)), dragging: false, composing: false };
         assert!(!pick.open(&l, 2));
@@ -1146,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn plus_on_another_line_opens_the_composer_for_that_line_alone() {
+    fn opening_on_another_line_asks_about_that_line_alone() {
         let l = parse(DIFF);
         let mut pick = Pick { range: Some((1, 2)), dragging: false, composing: true };
         assert!(pick.open(&l, 4));
@@ -1154,15 +1290,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_sits_under_the_last_picked_line_once_let_go() {
-        let open = Pick { range: Some((3, 1)), dragging: false, composing: true };
-        assert_eq!(open.composer_line(), Some(3));
-        assert_eq!(Pick { dragging: true, ..open }.composer_line(), None);
-        assert_eq!(Pick { composing: false, ..open }.composer_line(), None);
-    }
-
-    #[test]
-    fn cancelling_drops_the_pick_and_closes_the_composer() {
+    fn cancelling_drops_the_pick_and_shuts_the_box() {
         let mut pick = Pick { range: Some((1, 3)), dragging: true, composing: true };
         pick.cancel();
         assert_eq!(pick, Pick { range: None, dragging: true, composing: false });
@@ -1198,14 +1326,39 @@ mod tests {
     }
 
     #[test]
-    fn places_the_composer_under_its_line() {
+    fn asking_adds_no_row_to_the_diff() {
         let l = parse(DIFF);
-        assert_eq!(rows(&l, false, Some(3), &[]), vec![Row::Unified(0), Row::Unified(1), Row::Unified(2), Row::Unified(3), Row::Composer, Row::Unified(4)]);
+        assert_eq!(rows(&l, false, &[]), (0..5).map(Row::Unified).collect::<Vec<_>>());
         assert_eq!(
-            rows(&l, true, Some(2), &[]),
-            vec![Row::Split(Some(0), Some(0)), Row::Split(Some(1), Some(1)), Row::Split(Some(2), Some(3)), Row::Composer, Row::Split(None, Some(4))]
+            rows(&l, true, &[]),
+            vec![Row::Split(Some(0), Some(0)), Row::Split(Some(1), Some(1)), Row::Split(Some(2), Some(3)), Row::Split(None, Some(4))]
         );
-        assert_eq!(rows(&l, false, None, &[]).len(), 5);
+    }
+
+    #[test]
+    fn a_split_pick_ends_on_its_lowest_row_not_its_last_line() {
+        let l = parse("@@ -1,4 +1,2 @@\n a\n-b\n-c\n-d\n+e\n");
+        let split = rows(&l, true, &[]);
+        assert_eq!(split[2..], [Row::Split(Some(2), Some(5)), Row::Split(Some(3), None), Row::Split(Some(4), None)]);
+        assert_eq!(picked_rows(&split, 2..=5), Some((2, 4)));
+        assert_eq!(picked_rows(&rows(&l, false, &[]), 2..=5), Some((2, 5)));
+        assert_eq!(picked_rows(&split, 9..=9), None);
+    }
+
+    #[test]
+    fn each_split_side_rounds_the_ends_of_its_own_picked_lines() {
+        let l = parse(DIFF);
+        let (split, picked) = (rows(&l, true, &[]), |i: usize| (2..=4).contains(&i));
+        assert_eq!(run_ends(&split, 2, true, picked), Picked { first: true, last: true });
+        assert_eq!(run_ends(&split, 2, false, picked), Picked { first: true, last: false });
+        assert_eq!(run_ends(&split, 3, false, picked), Picked { first: false, last: true });
+    }
+
+    #[test]
+    fn only_the_outer_picked_rows_are_rounded() {
+        let l = parse(DIFF);
+        let ends: Vec<_> = (1..=3).map(|ix| run_ends(&rows(&l, false, &[]), ix, false, |i| (1..=3).contains(&i))).map(|p| (p.first, p.last)).collect();
+        assert_eq!(ends, [(true, false), (false, false), (false, true)]);
     }
 
     fn pin(id: &str, line: usize, left: bool) -> Pin {
@@ -1217,11 +1370,11 @@ mod tests {
         let l = parse(DIFF);
         let pins = [pin("on-d", 3, false), pin("on-b", 2, true)];
         assert_eq!(
-            rows(&l, false, None, &pins),
+            rows(&l, false, &pins),
             vec![Row::Unified(0), Row::Unified(1), Row::Unified(2), Row::Thread(1), Row::Unified(3), Row::Unified(4), Row::Thread(0)]
         );
         assert_eq!(
-            rows(&l, true, None, &pins),
+            rows(&l, true, &pins),
             vec![
                 Row::Split(Some(0), Some(0)),
                 Row::Split(Some(1), Some(1)),
@@ -1234,16 +1387,16 @@ mod tests {
     }
 
     #[test]
-    fn threads_on_one_line_follow_the_composer_in_the_order_they_came() {
+    fn threads_on_one_line_keep_the_order_they_came_in() {
         let l = parse(DIFF);
         let pins = [pin("first", 1, false), pin("second", 1, true)];
-        assert_eq!(rows(&l, false, Some(1), &pins)[1..5], [Row::Unified(1), Row::Composer, Row::Thread(0), Row::Thread(1)]);
+        assert_eq!(rows(&l, false, &pins)[1..4], [Row::Unified(1), Row::Thread(0), Row::Thread(1)]);
     }
 
     #[test]
     fn a_thread_on_a_line_the_diff_leaves_out_gets_no_row() {
         let l = parse(DIFF);
-        assert_eq!(rows(&l, false, None, &[pin("folded", 40, false), pin("added-side", 3, true)]).len(), 5);
+        assert_eq!(rows(&l, false, &[pin("folded", 40, false), pin("added-side", 3, true)]).len(), 5);
     }
 
     #[test]
@@ -1313,7 +1466,7 @@ mod tests {
     #[test]
     fn splices_only_the_rows_that_changed() {
         let old = [Row::Unified(0), Row::Unified(1), Row::Unified(2)];
-        assert_eq!(changed(&old, &[Row::Unified(0), Row::Unified(1), Row::Composer, Row::Unified(2)]), (2..2, 1));
+        assert_eq!(changed(&old, &[Row::Unified(0), Row::Unified(1), Row::Thread(0), Row::Unified(2)]), (2..2, 1));
         assert_eq!(changed(&old, &[Row::Unified(0), Row::Unified(2)]), (1..2, 0));
         assert_eq!(changed(&old, &old), (3..3, 0));
         assert_eq!(changed(&[], &old), (0..0, 3));
@@ -1386,17 +1539,6 @@ mod tests {
         let options = git::Options { context: 5, ..git::Options::default() };
         assert!(!v.apply(DiffLoad { lines: Vec::new(), ..load("a.rs", DIFF) }, options, false));
         assert_eq!(v.lines, parse(DIFF));
-    }
-
-    #[test]
-    fn asking_in_one_pane_drops_the_pick_in_another() {
-        let mut v = showing("a.rs");
-        v.pick.open(&parse(DIFF), 2);
-        v.layout(false, false);
-        assert!(v.rows.contains(&Row::Composer));
-        v.drop_pick(false);
-        assert_eq!(v.pick, Pick::default());
-        assert!(!v.rows.contains(&Row::Composer));
     }
 
     #[test]
