@@ -1,6 +1,7 @@
 use super::PrSide;
 use super::body::body_view;
 use super::{Branch, about, checks_summary, flipped, pr_repo, status_label};
+use crate::git_ui::pull_requests::MERGED_BG;
 use crate::util::{ago, now_ms};
 use git::github::{Check, Outcome, Pr, PrState, Review, base_branch};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -51,6 +52,25 @@ fn pill(label: impl Into<SharedString>) -> Div {
         .text_color(TEXT_BODY)
         .whitespace_nowrap()
         .child(label.into())
+}
+
+fn merged_chip(glyph: &str, label: &'static str, tone: Token) -> Div {
+    div()
+        .h(px(20.))
+        .px(px(8.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded_full()
+        .border_1()
+        .border_color(MERGED)
+        .bg(MERGED_BG)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tone)
+        .child(icon(glyph, 12., tone))
+        .child(label)
 }
 
 /// A check's mark, in the colour of how it went.
@@ -139,13 +159,12 @@ impl PrSide {
     fn props(&self, pr: &Pr, repo: &Branch, cx: &mut Context<Self>) -> Div {
         let (glyph, label, tone) = status_label(pr);
         let draft = pr.state == PrState::Open && pr.draft;
+        let state = match pr.state {
+            PrState::Merged => value().child(merged_chip(glyph, label, tone)),
+            _ => value().child(icon(glyph, 14., tone)).child(div().min_w_0().truncate().child(label)),
+        };
         let status = prop("pr-status", "activity", "Status")
-            .child(
-                value()
-                    .child(icon(glyph, 14., tone))
-                    .child(div().min_w_0().truncate().child(label))
-                    .when(draft, |d| d.child(div().ml_auto().flex_none().child(icon("chevron-down", 13., TEXT_3)))),
-            )
+            .child(state.when(draft, |d| d.child(div().ml_auto().flex_none().child(icon("chevron-down", 13., TEXT_3)))))
             .when(draft, |d| {
                 ui::popover_trigger(
                     pressable(d),

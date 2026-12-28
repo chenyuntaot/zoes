@@ -1,7 +1,7 @@
 use super::PrSide;
 use super::hero::menu_item;
 use super::{FixAction, card_busy, fix_action, merge_head};
-use git::github::{Gate, Method, Pr, PrState, base_branch};
+use git::github::{Gate, Method, Pr, PrState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,20 +26,6 @@ fn row_button(id: &'static str, label: &'static str, bg: Token, fg: Token) -> St
         .child(label)
 }
 
-fn head(glyph: &str, title: &'static str, tone: Token, why: String) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .text_size(px(12.5))
-        .text_color(TEXT_2)
-        .whitespace_nowrap()
-        .child(icon(glyph, 14., tone))
-        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(tone).child(title))
-        .child(div().min_w_0().truncate().child(why))
-}
-
 impl PrSide {
     /// The buttons under the PR's properties: merge an open PR, mark a draft ready, or decide a merged one's worktree.
     pub(crate) fn merge_bar(&self, tree: &str, pr: &Pr, cx: &mut Context<Self>) -> Option<Div> {
@@ -47,7 +33,6 @@ impl PrSide {
         let busy = card_busy(self.busy.as_ref(), self.composing.as_deref(), tree);
         match pr.state {
             PrState::Merged => {
-                let head = head("merge", "Merged", MERGED_TEXT, format!("into {}", base_branch(&pr.base)));
                 let row = (self.frame.deletable && !self.track.kept(tree)).then(|| {
                     let (keep, delete) = (tree.to_string(), tree.to_string());
                     div()
@@ -62,7 +47,7 @@ impl PrSide {
                             cx.notify();
                         })))
                 });
-                Some(bar.child(head).children(row))
+                row.map(|row| bar.child(row))
             }
             PrState::Open if pr.draft => {
                 let lead = match busy {
