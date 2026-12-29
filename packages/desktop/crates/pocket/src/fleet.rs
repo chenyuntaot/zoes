@@ -652,6 +652,8 @@ impl Desktop {
                 d.fleet.cloud.plan.ssh_host(&id, info.host_id.clone());
                 d.relink_cloud(cx);
                 hosts::remote::register(client);
+                // Images could not be copied there until now.
+                d.flush_held(cx);
                 d.git_refresh.cadence.wake();
                 d.host_finder.update(cx, |f, cx| f.host_back(&id, window, cx));
                 d.clone_form.update(cx, |f, cx| f.fetch_home(window, cx));
