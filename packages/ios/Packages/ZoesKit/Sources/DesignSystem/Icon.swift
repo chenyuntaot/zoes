@@ -12,6 +12,7 @@ public enum Icon: String, CaseIterable, Hashable, Sendable {
     case queue, map, automation, copy, quote, trash, discard, folder
     case eye, filter, external, newSession, question, hand, list, tree
     case offline, play, check, phone, thought
+    case reply, passed, thread, bolt, clock
 
     public var systemName: String {
         switch self {
@@ -90,6 +91,11 @@ public enum Icon: String, CaseIterable, Hashable, Sendable {
         case .check: "checkmark"
         case .phone: "iphone"
         case .thought: "lightbulb"
+        case .reply: "arrowshape.turn.up.left"
+        case .passed: "arrow.turn.down.right"
+        case .thread: "bubble.left"
+        case .bolt: "bolt"
+        case .clock: "clock"
         }
     }
 

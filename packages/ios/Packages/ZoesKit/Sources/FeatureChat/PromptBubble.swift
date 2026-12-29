@@ -169,7 +169,7 @@ struct ImageTiles: View {
 
 extension EnvironmentValues {
     /// Set only by gallery scenes, as the phone can't read them.
-    @Entry var promptImages: [String: Data] = [:]
+    @Entry public var promptImages: [String: Data] = [:]
 }
 
 @MainActor

@@ -38,6 +38,7 @@ struct HomeView: View {
     @State private var showsSaved: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.projectFace) private var face
+    @Environment(\.launchHosts) private var launchHosts
 
     init(host: HostModel, mac: String, only: String? = nil, open: ((Route) -> Void)? = nil, sidebar: Bool = false, scope: Scope = .all,
          query: String = "", showsSaved: Bool = false, machines: [HostModel]? = nil) {
@@ -114,6 +115,7 @@ struct HomeView: View {
                     ConnectionBanner(host: machine).padding(.horizontal, Space.l).padding(.top, Space.m).bareRow()
                 }
             }
+            if only == nil, !sidebar, query.isEmpty, let open { BotsEntry(hosts: launchHosts, open: open).bareRow() }
             content(sources)
             Color.clear.frame(height: Space.xl).bareRow()
         }
