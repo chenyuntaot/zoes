@@ -1,3 +1,5 @@
+pub mod together;
+
 use serde_json::Value;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -226,7 +228,7 @@ pub fn ready_argv(number: u32) -> Vec<String> {
     vec!["gh".into(), "pr".into(), "ready".into(), number.to_string()]
 }
 
-const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine startLine diffSide comments(first:50){nodes{id url author{login} body createdAt diffHunk pullRequestReview{id}}}}}}}}";
+const THREAD_FIELDS: &str = "id isResolved isOutdated path line originalLine startLine diffSide comments(first:50){nodes{id url author{login} body createdAt diffHunk pullRequestReview{id}}}";
 const REPLY: &str = "mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}";
 const RESOLVE: &str = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
 const UNRESOLVE: &str = "mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{isResolved}}}";
@@ -234,7 +236,9 @@ const UNRESOLVE: &str = "mutation($id:ID!){unresolveReviewThread(input:{threadId
 /// PR `number`'s review threads; `gh` fills in the owner and name of the repo it runs in.
 pub fn threads_argv(number: u32) -> Vec<String> {
     let number = format!("number={number}");
-    let query = format!("query={THREADS}");
+    let query = format!(
+        "query=query($owner:String!,$name:String!,$number:Int!){{repository(owner:$owner,name:$name){{pullRequest(number:$number){{reviewThreads(first:100){{nodes{{{THREAD_FIELDS}}}}}}}}}}}"
+    );
     ["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &number, "-f", &query].map(String::from).to_vec()
 }
 
@@ -339,7 +343,11 @@ pub fn rerun_argv(id: u64) -> Vec<String> {
 /// Reads what [`threads_argv`] printed.
 pub fn threads_result(json: &str) -> Option<Vec<Thread>> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let nodes = v["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].as_array()?;
+    threads(&v["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"])
+}
+
+fn threads(nodes: &Value) -> Option<Vec<Thread>> {
+    let nodes = nodes.as_array()?;
     Some(
         nodes
             .iter()
@@ -538,7 +546,7 @@ pub fn view(run: impl Fn(&[String]) -> Result<String, String>) -> Result<Option<
 /// Reads what `gh pr view` returned through `daemon::run_login`: `Ok(None)` only when `gh` found no PR for the branch.
 pub fn view_result(out: Result<String, String>) -> Result<Option<Pr>, GhProblem> {
     match out {
-        Ok(json) => parse(&json).map(Some).ok_or(GhProblem::Failed),
+        Ok(json) => serde_json::from_str(&json).ok().and_then(|v| parse(&v)).map(Some).ok_or(GhProblem::Failed),
         // The login shell reports a missing command: zsh and bash say "command not found", fish "Unknown command".
         Err(e) if e.contains("command not found") || e.contains("Unknown command") => Err(GhProblem::Missing),
         Err(e) if e.contains("gh auth login") => Err(GhProblem::LoggedOut),
@@ -547,8 +555,7 @@ pub fn view_result(out: Result<String, String>) -> Result<Option<Pr>, GhProblem>
     }
 }
 
-fn parse(json: &str) -> Option<Pr> {
-    let v: Value = serde_json::from_str(json).ok()?;
+fn parse(v: &Value) -> Option<Pr> {
     let state = match v["state"].as_str()? {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
