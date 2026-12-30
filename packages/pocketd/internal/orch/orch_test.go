@@ -2631,3 +2631,34 @@ func TestAClosedChildWhoseWorkCantComeBackSaysSo(t *testing.T) {
 		t.Fatalf("task = %+v", task)
 	}
 }
+
+func TestATurnAtItsLimitIsToldFromTheOneBeforeWhoseResultCameLate(t *testing.T) {
+	s := openTest(t)
+	e := NewEngine(s, &fakeEffector{})
+	k := NewSink(s)
+	defer k.Close()
+	status := func(status string, failed bool) {
+		k.Summary(proto.AgentSummary{ID: "b", Provider: "claude", Status: status, Failed: failed})
+	}
+	status("working", false)
+	status("done", false)
+	status("working", false)
+	k.Item("b", 1, proto.Item{ID: "i1", Seq: 1, Kind: "result", OK: true})
+	status("done", true)
+	k.Flush()
+	last, _ := s.turn("b", 0)
+	time.AfterFunc(100*time.Millisecond, func() {
+		k.Item("b", 1, proto.Item{ID: "i2", Seq: 2, Kind: "result", Limit: true})
+		k.Flush()
+	})
+	if !e.Limited("b", last) {
+		t.Fatal("the result of the turn before was taken for its own")
+	}
+	status("working", false)
+	k.Item("b", 1, proto.Item{ID: "i3", Seq: 3, Kind: "result", Error: "API Error 500"})
+	status("done", true)
+	k.Flush()
+	if next, _ := s.turn("b", 0); e.Limited("b", next) {
+		t.Fatal("another error counts as the limit")
+	}
+}

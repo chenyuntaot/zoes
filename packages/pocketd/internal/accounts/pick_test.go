@@ -200,3 +200,50 @@ func TestAnAccountThatRefusedATurnAtALimitIsSkippedUntilItsWindowResets(t *testi
 		t.Fatalf("best after the reset %q", got)
 	}
 }
+
+func TestALimitedAccountIsFreeAtTheLastOfItsFullWindowsAndAnyAccountAtTheFirstOfTheirs(t *testing.T) {
+	s := store(t)
+	signInClaude(t, s, BuiltIn, "me@home.dev")
+	work := add(t, s, "claude", "me@work.dev")
+	soon, later, last := time.Now().Add(time.Hour).UnixMilli(), time.Now().Add(3*time.Hour).UnixMilli(), time.Now().Add(80*time.Hour).UnixMilli()
+	full := func(id string, session, week *Window) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.usage == nil {
+			s.usage = map[string]Usage{}
+		}
+		s.usage["claude/"+id] = Usage{Session: session, Week: week}
+	}
+	full(BuiltIn, &Window{Percent: 100, ResetsAt: soon}, &Window{Percent: 100, ResetsAt: last})
+	full(work, &Window{Percent: 100, ResetsAt: later}, &Window{Percent: 30, ResetsAt: last})
+	if got := s.FreeAt("claude", BuiltIn, false).UnixMilli(); got != last {
+		t.Fatalf("free at %v", time.UnixMilli(got))
+	}
+	if got := s.FreeAt("claude", BuiltIn, true).UnixMilli(); got != later {
+		t.Fatalf("one is free at %v", time.UnixMilli(got))
+	}
+	full(BuiltIn, &Window{Percent: 100, ResetsAt: soon}, &Window{Percent: 30, ResetsAt: last})
+	if got := s.FreeAt("claude", BuiltIn, true).UnixMilli(); got != soon {
+		t.Fatalf("one is free at %v", time.UnixMilli(got))
+	}
+}
+
+func TestAnAccountThatRefusedATurnIsFreeWhenThatIsOverOrFiveHoursLaterWhenNothingSaysWhen(t *testing.T) {
+	s := store(t)
+	signInClaude(t, s, BuiltIn, "me@home.dev")
+	if got := s.FreeAt("claude", BuiltIn, false); !got.IsZero() {
+		t.Fatalf("free at %v with nothing used", got)
+	}
+	s.Hit("claude", BuiltIn)
+	if got := time.Until(s.FreeAt("claude", BuiltIn, false)); got < 299*time.Minute || got > 5*time.Hour {
+		t.Fatalf("free in %v", got)
+	}
+	s.Unhit("claude", BuiltIn)
+	if got := s.FreeAt("claude", BuiltIn, false); !got.IsZero() {
+		t.Fatalf("free at %v", got)
+	}
+	used(s, "claude", BuiltIn, 100, 10)
+	if got := time.Until(s.FreeAt("claude", BuiltIn, false)); got < 299*time.Minute || got > 5*time.Hour {
+		t.Fatalf("free in %v without a reset", got)
+	}
+}

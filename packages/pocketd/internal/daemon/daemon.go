@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"pocketd/internal/accounts"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type Daemon struct {
 	// Resume gives the command that resumes saved's Agent in its Terminal, or
 	// the reason it can't. Nil means restore.resumeAgents is off.
 	Resume func(saved state.Terminal) (cmd string, args []string, reason string)
+	// Waits says that agent id goes on by itself once its account's limit resets, so nothing here moves it at the limit.
+	Waits func(id string) bool
 	// Relaunch is Resume whatever restore.resumeAgents says: a rewind restarts a running agent on its own
 	// conversation, which that setting doesn't cover.
 	Relaunch func(saved state.Terminal) (cmd string, args []string, reason string)
@@ -197,14 +200,22 @@ func (d *Daemon) retryCapture() {
 }
 
 // LoginEnv is pocketd's own environment until the first capture lands.
-func (d *Daemon) LoginEnv() []string {
+func (d *Daemon) LoginEnv() []string { return withClaudeToken(d.shellEnv(), d.ClaudeTokenFile()) }
+
+func (d *Daemon) shellEnv() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	env := os.Environ()
 	if d.env != nil {
-		env = d.env.Env
+		return d.env.Env
 	}
-	return withClaudeToken(env, d.ClaudeTokenFile())
+	return os.Environ()
+}
+
+// UserEnv is the user's own shell environment, with nothing of Zoes' in it.
+func (d *Daemon) UserEnv() []string {
+	return slices.DeleteFunc(slices.Clone(d.shellEnv()), func(kv string) bool {
+		return strings.HasPrefix(kv, "ZOES_") || strings.HasPrefix(kv, "ANYWHERE_")
+	})
 }
 
 func (d *Daemon) ClaudeTokenFile() string { return filepath.Join(d.Home, "claude.token") }

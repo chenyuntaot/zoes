@@ -61,7 +61,7 @@ func (d *Daemon) limitHit(pr *presence) {
 	}
 	// Before the refresh, which a move may outlast: the account is the one that refused.
 	d.Accounts.Hit(pr.provider, storeAccount(pr.a.Summary().Account))
-	if pr.typed || d.Resume == nil || !d.Accounts.AutoSwitch() {
+	if pr.typed || d.Resume == nil || !d.Accounts.AutoSwitch() || d.Waits != nil && d.Waits(pr.a.ID()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(pr.ctx, LimitRefresh)
@@ -81,6 +81,55 @@ func (d *Daemon) limitHit(pr *presence) {
 	pr.mu.Unlock()
 	pr.a.SetSwitching(best)
 	d.switchPending(pr)
+}
+
+var (
+	errNotHere  = errors.New("This session isn't running")
+	errNotMoved = errors.New("The session didn't move to the account that has room")
+)
+
+// roomWait is how long an agent has to settle on the account it moves to.
+const roomWait = 2 * time.Minute
+
+// Room is zero once agent id, between turns, is on an account with room: its own, else the signed-in one with the most
+// left when switching at a limit is on. Without one it is when the first has room again. refused records that its account
+// just ended a turn at its limit, which its usage may not show; false clears that.
+func (d *Daemon) Room(id string, refused bool) (time.Time, error) {
+	pr := d.presenceOf(id)
+	if pr == nil {
+		return time.Time{}, errNotHere
+	}
+	if d.Accounts == nil {
+		return time.Time{}, nil
+	}
+	own := storeAccount(pr.a.Summary().Account)
+	if refused {
+		d.Accounts.Hit(pr.provider, own)
+	} else {
+		d.Accounts.Unhit(pr.provider, own)
+	}
+	ctx, cancel := context.WithTimeout(pr.ctx, LimitRefresh)
+	d.Accounts.Refresh(ctx, "")
+	cancel()
+	moves := !pr.typed && d.Resume != nil && d.Accounts.AutoSwitch()
+	until := d.Accounts.FreeAt(pr.provider, own, moves)
+	if until.IsZero() || !moves {
+		return until, nil
+	}
+	best, ok := d.Accounts.Best(pr.provider, own)
+	if !ok {
+		return until, nil
+	}
+	if err := d.Switch(id, best); err != nil {
+		return time.Time{}, err
+	}
+	for deadline := time.Now().Add(roomWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		now := d.presenceOf(id)
+		if now != nil && now.a.Summary().Account == summaryAccount(best) && d.settled(now) && restartable(now.a.Summary()) {
+			return time.Time{}, nil
+		}
+	}
+	return time.Time{}, errNotMoved
 }
 
 // switchPending moves pr to the account it is switching to, once it is
