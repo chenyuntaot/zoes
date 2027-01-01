@@ -12,7 +12,7 @@ impl Board {
         ui::icon_button_sized(id, "plus", 28., TEXT_2).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus_composer(window, cx)))
     }
 
-    fn status_head(&self, col: Col, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn status_head(&self, col: Col, row: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let index = col as usize;
         let open = matches!(self.menu.as_ref(), Some(Menu::Column { col: current, .. }) if *current == col);
         let more = ui::popover_trigger(
@@ -34,7 +34,7 @@ impl Board {
             .child(div().flex_1())
             .children(add)
             .child(more);
-        self.status_drop_target(head, DropTarget { col, card: None }, false, cx)
+        self.status_drop_target(head, DropTarget { col, row: Some(row) }, cx)
     }
 
     pub(super) fn column_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -73,7 +73,7 @@ impl Board {
         )
     }
 
-    pub(super) fn board_status_columns(&self, viewport_width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn board_status_columns(&self, viewport_width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let width = phase_width(viewport_width, self.tab);
         let phases = if self.tab == Tab::Todo { &Phase::ALL[..1] } else { &Phase::ALL };
         div()
@@ -87,19 +87,28 @@ impl Board {
             .pb(px(16.))
             .flex()
             .gap(px(COL_GAP))
-            .children(phases.iter().map(|&phase| self.phase_column(phase, width, cx)))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DragTicket>, _, cx| {
+                if let Some(mut drag) = this.drag
+                    && drag.over.is_some_and(|target| !this.drop_target_contains(target, &e.event.position))
+                {
+                    drag.over = None;
+                    this.drag = Some(drag);
+                    cx.notify();
+                }
+            }))
+            .children(phases.iter().map(|&phase| self.phase_column(phase, width, window, cx)))
     }
 
-    fn phase_column(&self, phase: Phase, width: f32, cx: &mut Context<Self>) -> Div {
+    fn phase_column(&self, phase: Phase, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let index = phase as usize;
         let rows = list(
             self.phase_lists[index].clone(),
             cx.processor(move |this, ix, _, cx| match this.phase_rows[index].get(ix).copied() {
-                Some(PhaseRow::Head(col)) => this.status_head(col, cx).into_any_element(),
+                Some(PhaseRow::Head(col)) => this.status_head(col, ix, cx).into_any_element(),
                 Some(PhaseRow::Ticket(slot)) => {
                     let card = div().id(("board-status-card-drop", slot.index)).w_full().child(this.ticket_card(slot, cx));
-                    let target = DropTarget { col: slot.col, card: Some(slot.index) };
-                    this.status_drop_target(card, target, false, cx).into_any_element()
+                    let target = DropTarget { col: slot.col, row: Some(ix) };
+                    this.status_drop_target(card, target, cx).into_any_element()
                 }
                 Some(PhaseRow::QueueNote) => div()
                     .px(px(14.))
@@ -116,7 +125,10 @@ impl Board {
         .pt(px(2.));
         let message = self
             .drag
-            .and_then(|d| d.over.filter(|target| target.col.phase() == phase).and_then(|target| drop_note(d.from, target.col)))
+            .and_then(|d| {
+                let target = d.over.filter(|target| target.col.phase() == phase && self.drop_target_contains(*target, &window.mouse_position()))?;
+                drop_note(d.from, target.col)
+            })
             .map(|(ok, text)| drop_message(ok, text));
         div()
             .relative()
@@ -171,12 +183,20 @@ impl Board {
                             cx.emit(BoardEvent::Changed);
                         }))
                     });
-                self.status_drop_target(label, DropTarget { col, card: None }, true, cx)
+                self.status_drop_target(label, DropTarget { col, row: None }, cx)
             },
         )))
     }
 
-    fn status_drop_target(&self, element: Stateful<Div>, target: DropTarget, hidden: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn drop_target_contains(&self, target: DropTarget, point: &Point<Pixels>) -> bool {
+        self.columns_scroll.bounds().contains(point)
+            && target.row.is_none_or(|row| {
+                let list = &self.phase_lists[target.col.phase() as usize];
+                list.viewport_bounds().contains(point) && list.bounds_for_item(row).is_some_and(|bounds| bounds.contains(point))
+            })
+    }
+
+    fn status_drop_target(&self, element: Stateful<Div>, target: DropTarget, cx: &mut Context<Self>) -> Stateful<Div> {
         let col = target.col;
         element
             .when(self.drag.is_some_and(|d| col.takes(d.from)), |d| d.bg(ACCENT_TINT))
@@ -187,7 +207,7 @@ impl Board {
             })
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DragTicket>, _, cx| {
                 let point = &e.event.position;
-                let visible = hidden || this.phase_lists[col.phase() as usize].viewport_bounds().contains(point);
+                let visible = target.row.is_none() || this.phase_lists[col.phase() as usize].viewport_bounds().contains(point);
                 let inside = visible && e.bounds.contains(point) && this.columns_scroll.bounds().contains(point);
                 if let Some(drag) = drag_moved(this.drag, e.drag(cx).from, target, inside) {
                     this.drag = Some(drag);
@@ -197,7 +217,7 @@ impl Board {
             .on_drop(cx.listener(move |this, d: &DragTicket, _, cx| {
                 this.drag = None;
                 this.drop_ticket(&d.id, d.from, col, None, cx);
-                if hidden && col.takes(d.from) && this.tucked[col as usize] {
+                if target.row.is_none() && col.takes(d.from) && this.tucked[col as usize] {
                     set_away(col, false, &mut this.tucked, &mut this.show_closed);
                     cx.emit(BoardEvent::Changed);
                 }

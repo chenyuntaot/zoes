@@ -567,7 +567,8 @@ pub(crate) fn escape(on_page: bool, sheet: bool, searching: bool, typing: bool, 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct DropTarget {
     pub(super) col: Col,
-    pub(super) card: Option<usize>,
+    /// The index in the phase list, or `None` for a hidden status below the list.
+    pub(super) row: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1142,9 +1143,9 @@ mod tests {
 
     #[test]
     fn a_drag_tracks_the_column_it_is_over_and_only_changes_when_that_does() {
-        let working = DropTarget { col: Col::Working, card: None };
-        let working_card = DropTarget { col: Col::Working, card: Some(0) };
-        let todo = DropTarget { col: Col::Todo, card: None };
+        let working = DropTarget { col: Col::Working, row: Some(0) };
+        let working_card = DropTarget { col: Col::Working, row: Some(1) };
+        let todo = DropTarget { col: Col::Todo, row: Some(0) };
         let started = drag_moved(None, Col::Queued, working, true);
         assert_eq!(started, Some(Drag { from: Col::Queued, over: Some(working) }));
         assert_eq!(drag_moved(started, Col::Queued, working, true), None);

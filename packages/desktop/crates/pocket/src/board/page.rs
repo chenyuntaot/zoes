@@ -65,7 +65,7 @@ impl Render for Board {
                     })))
                     .into_any_element(),
                 Body::Columns if self.groups.active() => self.board_group_columns(self.board_width(window), cx).into_any_element(),
-                Body::Columns => self.board_status_columns(self.board_width(window), cx).into_any_element(),
+                Body::Columns => self.board_status_columns(self.board_width(window), window, cx).into_any_element(),
                 Body::List => self.board_list(cx).into_any_element(),
                 Body::Filtered => self.filtered_out(cx).into_any_element(),
             }
