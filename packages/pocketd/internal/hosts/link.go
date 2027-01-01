@@ -7,7 +7,9 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -265,28 +267,39 @@ func (s *supervisor) connect(ctx context.Context, tunnel int, backoff *Backoff) 
 	local := m.paths.Socket(s.id)
 	// A token kept for a host that isn't Windows means its ssh refused to forward to the socket before.
 	owner, paired := loadOwner(m.paths.Token(s.id))
+	if windows && !paired {
+		var failure Failure
+		if owner, failure = m.pair(ctx, h, pairCommand(found.Dir, m.name)); failure != "" {
+			return endFailed, failure
+		}
+		paired = true
+	}
 	var fwd []string
-	var token, command string
+	var stdioRefused atomic.Bool
 	var err error
 	switch {
-	case windows:
-		if !paired {
-			var failure Failure
-			if owner, failure = m.pair(ctx, h, pairCommand(found.Dir, m.name)); failure != "" {
-				return endFailed, failure
-			}
+	case runtime.GOOS == "windows":
+		var stop func()
+		stop, err = m.startStdioForward(ctx, h, found, local, owner, &stdioRefused)
+		if err == nil {
+			defer stop()
 		}
-		fwd, err = tcpForward(local, int(owner.Port))
-		token, command = owner.Token, windowsTunnelCommand()
+		fwd = options("ClearAllForwardings=yes")
 	case paired:
 		fwd, err = tcpForward(local, int(owner.Port))
-		token, command = owner.Token, tunnelCommand
 	default:
 		fwd, err = forward(local, found.Home, found.Dir)
-		command = tunnelCommand
 	}
 	if err != nil {
 		return endFailed, failureOf(err)
+	}
+	var token string
+	if paired {
+		token = owner.Token
+	}
+	command := tunnelCommand
+	if windows {
+		command = windowsTunnelCommand()
 	}
 	cmd, err := m.command(context.Background(), m.sshArgs(h, fwd, command))
 	if err != nil {
@@ -328,7 +341,7 @@ func (s *supervisor) connect(ctx context.Context, tunnel int, backoff *Backoff) 
 		os.Remove(m.paths.Token(s.id))
 	case e == endExited:
 		return endFailed, classify(stderr.String())
-	case !windows && !paired && failure == FailNotRunning && refusesSocketForward(stderr.String()):
+	case !paired && failure == FailNotRunning && (stdioRefused.Load() || refusesSocketForward(stderr.String())):
 		// ssh stays up but closes each forwarded connection, which reads as pocketd not running.
 		if _, failure := m.pair(ctx, h, unixPairCommand(found.Dir, m.name)); failure != "" {
 			return endFailed, failure
