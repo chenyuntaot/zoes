@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"context"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -12,7 +13,7 @@ import (
 
 // Win32-OpenSSH can't listen on a native Windows Unix socket. Keep the socket
 // in pocketd and use an SSH stdio forward for each connection to it.
-func (m *Manager) startStdioForward(ctx context.Context, h Host, p Probe, local string, owner Owner, refused *atomic.Bool) (func(), error) {
+func (m *Manager) startStdioForward(ctx context.Context, h Host, p Probe, local string, owner Owner, lastErr *atomic.Value) (func(), error) {
 	target := remoteSocket(p.Home, p.Dir)
 	if owner.valid() {
 		target = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(owner.Port)))
@@ -25,14 +26,14 @@ func (m *Manager) startStdioForward(ctx context.Context, h Host, p Probe, local 
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	go m.serveStdioForward(ctx, h, listener, target, refused)
+	go m.serveStdioForward(ctx, h, listener, target, lastErr)
 	return func() {
 		cancel()
 		listener.Close()
 	}, nil
 }
 
-func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Listener, target string, refused *atomic.Bool) {
+func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Listener, target string, lastErr *atomic.Value) {
 	argv := m.sshArgs(h, []string{"-o", "ClearAllForwardings=yes", "-W", target}, "")
 	for {
 		conn, err := listener.Accept()
@@ -47,11 +48,35 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 			if err != nil {
 				return
 			}
+			// With cmd.Stdin = conn, Wait would outlast ssh until the client hangs up, and the client would never see ssh end.
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				return
+			}
 			var stderr strings.Builder
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = conn, conn, &stderr
-			if cmd.Run() != nil && refusesSocketForward(stderr.String()) {
-				refused.Store(true)
+			cmd.Stdout, cmd.Stderr = conn, &stderr
+			if cmd.Start() != nil {
+				return
+			}
+			go func() {
+				io.Copy(stdin, conn)
+				stdin.Close()
+			}()
+			// Stored before conn closes, so whoever sees it close can read why.
+			if cmd.Wait() != nil {
+				lastErr.Store(stderr.String())
+			} else {
+				lastErr.Store("")
 			}
 		}()
 	}
+}
+
+// stdioFailure is why ssh -W never reached the host, or "" when it did and the host closed or refused the connection.
+func stdioFailure(lastErr *atomic.Value) Failure {
+	stderr, _ := lastErr.Load().(string)
+	if stderr == "" || strings.Contains(stderr, "stdio forwarding failed") {
+		return ""
+	}
+	return classify(stderr)
 }
