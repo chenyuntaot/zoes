@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"pocketd/internal/ops"
 )
@@ -44,6 +45,8 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
 			cmd, err := m.command(ctx, argv)
 			if err != nil {
 				return
@@ -61,12 +64,13 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 			go func() {
 				io.Copy(stdin, conn)
 				stdin.Close()
+				// A pocketd that hangs never closes its end, and ssh would wait for it.
+				time.AfterFunc(replyWithin, cancel)
 			}()
-			// Stored before conn closes, so whoever sees it close can read why.
-			if cmd.Wait() != nil {
+			// Stored before conn closes, so whoever sees it close can read why. A clean end stores nothing: it may be
+			// another connection's, and would hide the failure.
+			if cmd.Wait() != nil && stderr.Len() > 0 {
 				lastErr.Store(stderr.String())
-			} else {
-				lastErr.Store("")
 			}
 		}()
 	}

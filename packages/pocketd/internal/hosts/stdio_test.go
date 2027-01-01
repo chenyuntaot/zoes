@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -171,5 +174,29 @@ func TestAnotherConnectionEndingDoesNotHideWhyAStatusCheckFailed(t *testing.T) {
 	}
 	if n := runs(); n != 5 {
 		t.Fatalf("the link ended after %d connections, want 5", n)
+	}
+}
+
+func TestAStdioForwardEndsSSHOnceTheClientIsGone(t *testing.T) {
+	_, socket, _ := stdioTo(t, `echo $$ > "$0.pid"; exec sleep 60`)
+	if _, err := status(socket, "", time.Second); err == nil {
+		t.Fatal("an ssh that says nothing answered")
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(socket)), "ssh.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * replyWithin); ssh.Signal(syscall.Signal(0)) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("ssh outlived its client")
+		}
 	}
 }

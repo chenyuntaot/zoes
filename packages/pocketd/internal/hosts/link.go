@@ -364,6 +364,7 @@ func (s *supervisor) watch(ctx context.Context, socket, token string, tunnel int
 	var pv previewing
 	defer pv.stop()
 	for {
+		stdioErr.Store("")
 		st, err := status(socket, token, s.within)
 		switch {
 		case err == nil:
@@ -380,14 +381,13 @@ func (s *supervisor) watch(ctx context.Context, socket, token string, tunnel int
 			port := pv.sync(ctx, st, socket, token)
 			s.m.report(s, Link{State: StateOnline, Version: st.Version, Uptime: uint64(max(st.Uptime, 0)), Preview: port, PreviewKey: pv.key})
 		case errors.Is(err, errClosed):
-			// Each stdio forward signs in again, so one can fail while the tunnel and pocketd are fine.
-			// Read before the wait, in which another connection's ssh may end and replace it.
-			failure := stdioFailure(stdioErr)
 			// The forward closes at once when nothing listens on the host, but also while ssh exits on a lost link.
 			e, ok := next(ctx, s.events, tunnel, exitWithin)
 			if ok && e.kind != evReady {
 				return ended(e), ""
 			}
+			// Each stdio forward signs in again, so one can fail while the tunnel and pocketd are fine.
+			failure := stdioFailure(stdioErr)
 			if failure == "" {
 				return endFailed, FailNotRunning
 			}
