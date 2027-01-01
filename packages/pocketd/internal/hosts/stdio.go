@@ -12,6 +12,9 @@ import (
 	"pocketd/internal/ops"
 )
 
+// quietWithin is how long a host may say nothing after the client's last byte; a preview still waits for its reply then.
+var quietWithin = time.Minute
+
 // Win32-OpenSSH can't listen on a native Windows Unix socket. Keep the socket
 // in pocketd and use an SSH stdio forward for each connection to it.
 func (m *Manager) startStdioForward(ctx context.Context, h Host, p Probe, local string, owner Owner, lastErr *atomic.Value) (func(), error) {
@@ -27,14 +30,14 @@ func (m *Manager) startStdioForward(ctx context.Context, h Host, p Probe, local 
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	go m.serveStdioForward(ctx, h, listener, target, lastErr)
+	go m.serveStdioForward(ctx, h, listener, target, lastErr, quietWithin)
 	return func() {
 		cancel()
 		listener.Close()
 	}, nil
 }
 
-func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Listener, target string, lastErr *atomic.Value) {
+func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Listener, target string, lastErr *atomic.Value, quiet time.Duration) {
 	argv := m.sshArgs(h, []string{"-o", "ClearAllForwardings=yes", "-W", target}, "")
 	for {
 		conn, err := listener.Accept()
@@ -57,7 +60,9 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 				return
 			}
 			var stderr strings.Builder
-			cmd.Stdout, cmd.Stderr = conn, &stderr
+			hangUp := time.AfterFunc(quiet, cancel)
+			hangUp.Stop()
+			cmd.Stdout, cmd.Stderr = postponing{conn, hangUp, quiet}, &stderr
 			if cmd.Start() != nil {
 				return
 			}
@@ -65,7 +70,7 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 				io.Copy(stdin, conn)
 				stdin.Close()
 				// A pocketd that hangs never closes its end, and ssh would wait for it.
-				time.AfterFunc(replyWithin, cancel)
+				hangUp.Reset(quiet)
 			}()
 			// Stored before conn closes, so whoever sees it close can read why. A clean end stores nothing: it may be
 			// another connection's, and would hide the failure.
@@ -74,6 +79,20 @@ func (m *Manager) serveStdioForward(ctx context.Context, h Host, listener net.Li
 			}
 		}()
 	}
+}
+
+// postponing restarts timer, once it runs, at each write.
+type postponing struct {
+	io.Writer
+	timer *time.Timer
+	by    time.Duration
+}
+
+func (w postponing) Write(p []byte) (int, error) {
+	if w.timer.Stop() {
+		w.timer.Reset(w.by)
+	}
+	return w.Writer.Write(p)
 }
 
 // stdioFailure is why ssh -W never reached the host, or "" when it did and the host closed or refused the connection.

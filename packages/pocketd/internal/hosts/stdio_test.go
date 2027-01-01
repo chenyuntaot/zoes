@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -177,7 +178,28 @@ func TestAnotherConnectionEndingDoesNotHideWhyAStatusCheckFailed(t *testing.T) {
 	}
 }
 
+func shortQuiet(t *testing.T) {
+	old := quietWithin
+	quietWithin = 3 * time.Second
+	t.Cleanup(func() { quietWithin = old })
+}
+
+func TestAStdioForwardKeepsAReplyThatOutlastsTheRequestsEnd(t *testing.T) {
+	shortQuiet(t)
+	_, socket, _ := stdioTo(t, `cat > /dev/null; for i in 1 2 3 4; do sleep 1; echo $i; done`)
+	c, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.(*net.UnixConn).CloseWrite()
+	if got, err := io.ReadAll(c); err != nil || string(got) != "1\n2\n3\n4\n" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
 func TestAStdioForwardEndsSSHOnceTheClientIsGone(t *testing.T) {
+	shortQuiet(t)
 	_, socket, _ := stdioTo(t, `echo $$ > "$0.pid"; exec sleep 60`)
 	if _, err := status(socket, "", time.Second); err == nil {
 		t.Fatal("an ssh that says nothing answered")
@@ -194,7 +216,7 @@ func TestAStdioForwardEndsSSHOnceTheClientIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(2 * replyWithin); ssh.Signal(syscall.Signal(0)) == nil; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); ssh.Signal(syscall.Signal(0)) == nil; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("ssh outlived its client")
 		}
