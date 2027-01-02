@@ -85,7 +85,7 @@ struct Detail {
 
 pub(crate) struct Triage {
     list: Listing,
-    sidebar: (Option<u64>, crate::machines::MachineFilter),
+    sidebar: (Option<u64>, crate::machines::MachineFilter, String),
     projects: Vec<(String, String)>,
     rows: ListState,
     dragged_width: Option<f32>,

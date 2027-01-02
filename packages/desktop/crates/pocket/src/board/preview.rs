@@ -3,6 +3,7 @@ use super::parts::{kbd, status_glyph};
 use super::side::{Detail, Run};
 use super::{Board, BoardEvent};
 use crate::desktop::{Desktop, caption};
+use crate::spaces::Space;
 use crate::util::{ago_long, now_ms};
 use agents::tickets::{State, Status, Ticket};
 use gpui_kit::component::input::Textarea;
@@ -237,7 +238,7 @@ impl Desktop {
             repo: self.repos.get(&ticket.worktree).cloned(),
             totals: Default::default(),
             ask,
-            machine: self.project_host_name(&ticket.folder).unwrap_or_else(|| channel::this_machine!().into()),
+            machine: self.project_host_name(&ticket.folder).unwrap_or_else(|| self.space_name(&Space::Local)),
             run: agent.map(|agent| Run { started: agent.created_at, model: agent.model.clone(), effort: agent.effort.clone(), access: agent.access.clone() }),
             pr: pr.map(|pr| (pr.number, pr.opened as i64)),
         })

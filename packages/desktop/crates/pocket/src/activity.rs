@@ -11,6 +11,7 @@ use crate::desktop::Desktop;
 use crate::desktop::chrome::Screen;
 use crate::git_ui::pull_requests::{glyph as pr_glyph, word as pr_word};
 use crate::handoff::THIS_MAC;
+use crate::spaces::Space;
 use crate::status::{self, Status};
 use crate::util::drawn_cards;
 use agents::Decision;
@@ -411,7 +412,7 @@ impl Desktop {
                 let name = match menu {
                     Menu::Project => self.repo_name(&value),
                     Menu::Agent => self.agent_name(&value),
-                    Menu::Host if value == THIS_MAC => i18n::t(channel::this_machine!()).to_string(),
+                    Menu::Host if value == THIS_MAC => self.space_name(&Space::Local),
                     Menu::Host => self.host_name(&value),
                 };
                 (value, name)

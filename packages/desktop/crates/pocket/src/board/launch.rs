@@ -6,6 +6,7 @@ use super::values::Values;
 use super::{Board, BoardEvent};
 use crate::desktop::Desktop;
 use crate::modals::new_session::{DetachedBoardLaunch, LaunchTicket};
+use crate::spaces::Space;
 use agents::tickets::{State, Status, Ticket, TicketDraft, TicketRun};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::*;
@@ -541,7 +542,7 @@ impl Desktop {
             default_access: self.store.agents.access(),
             efforts: self.launch_efforts(provider, &launch.choices.pick.model),
             locatable: launch.attachments.len() <= 1 && !launch.attachments.iter().any(|a| a.reused),
-            machine: project.and_then(|path| hosts::split(path).0).map_or_else(|| channel::this_machine!().to_string(), |host| self.host_name(host)),
+            machine: project.and_then(|path| self.project_host_name(path)).unwrap_or_else(|| self.space_name(&Space::Local)),
             branches: launch.side.branches.clone(),
             default_branch: launch.side.default_branch.clone(),
             taken: launch.side.taken.clone(),

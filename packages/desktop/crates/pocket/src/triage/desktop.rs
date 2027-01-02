@@ -5,6 +5,7 @@ use super::{Prompt, Side, Triage, TriageEvent};
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{HAS_LIGHTS, Layout, Screen, bar_toggle_shown};
 use crate::panels::CARD_FRAME;
+use crate::spaces::Space;
 use crate::status::{self, Status};
 use crate::util::now_ms;
 use gpui_kit::*;
@@ -27,7 +28,7 @@ impl Desktop {
     }
 
     fn sync_triage_projects(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let sidebar = (self.aside.merges.revision(), self.machine_filter());
+        let sidebar = (self.aside.merges.revision(), self.machine_filter(), self.space_name(&Space::Local));
         if self.github.triage.read(cx).sidebar == sidebar {
             return false;
         }
@@ -48,7 +49,7 @@ impl Desktop {
     }
 
     fn load_triage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let machines = machines(i18n::t(channel::this_machine!()), self.projects(cx), |host| self.host_name(host));
+        let machines = machines(&self.space_name(&Space::Local), self.projects(cx), |host| self.host_name(host));
         let gh = self.github.accounts.gh(None);
         self.github.triage.update(cx, |t, cx| t.load(machines, gh, window, cx));
     }

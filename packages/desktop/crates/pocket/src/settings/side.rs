@@ -450,7 +450,7 @@ impl Desktop {
             .chain(self.fleet.hosts.list.iter().map(|h| Some(h.id.clone())))
             .filter(|h| accounts.lists.contains_key(h))
             .map(|host| MachineSide {
-                title: host.as_deref().map_or_else(|| channel::this_machine!().into(), |id| self.host_name(id)),
+                title: host.as_deref().map_or_else(|| self.space_name(&crate::spaces::Space::Local), |id| self.host_name(id)),
                 name: self.machine_name(&host),
                 auto_switch: accounts.auto_switch.get(&host).copied(),
                 claude_usage: accounts.claude_usage.get(&host).copied(),
