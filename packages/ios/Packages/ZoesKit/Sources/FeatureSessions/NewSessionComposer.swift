@@ -9,7 +9,7 @@ import Wire
 extension NewSessionView {
     var composer: some View {
         ComposerBox(
-            plusLabel: "Attachments and access", plusEnabled: !starting, text: starting ? form.followUp : draft.prompt, maxRows: 8,
+            plusLabel: "Attachments and access", plusEnabled: !starting, focused: focused, text: starting ? form.followUp : draft.prompt, maxRows: 8,
             headroom: headroom, expanded: $composerExpanded
         ) {
             AttachButtons { attachSource = $0 }
@@ -151,7 +151,8 @@ extension NewSessionView {
         if own.count > 1 || (project == nil && !own.isEmpty) {
             Menu {
                 ForEach(own, id: \.path) { other in
-                    MenuChoice(other.name, detail: FileText.home(other.path), icon: MenuTile.project(face(other.name), scheme), picked: other.path == draft.project) {
+                    let shared = own.contains { $0.name == other.name && $0.path != other.path }
+                    MenuChoice(other.name, detail: shared ? FileText.home(other.path) : nil, icon: MenuTile.project(face(other.name), scheme), picked: other.path == draft.project) {
                         pick { $0.pick(project: other.path) }
                     }
                 }

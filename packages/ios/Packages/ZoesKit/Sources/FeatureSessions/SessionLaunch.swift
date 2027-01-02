@@ -11,6 +11,8 @@ package final class SessionLaunch {
     }
     @ObservationIgnored private var root: LaunchForm?
     package private(set) var rootId = 0
+    /// A project's route the first screen has yet to apply.
+    var pendingPick: Route?
 
     package init() {}
 
@@ -40,6 +42,18 @@ package final class SessionLaunch {
     package func rootStarts(_ route: Route) -> Bool {
         guard case .starting(_, let id) = route else { return false }
         return root?.requestId == id
+    }
+
+    /// Hands `route` to the first screen; false when it's one to push.
+    package func takeOnRoot(_ route: Route) -> Bool {
+        guard case .newSession(_, .some, nil, nil) = route else { return rootStarts(route) }
+        if rootStarting {
+            // What's typed for the session starting would go with the form.
+            guard root?.followUp.isEmpty == true else { return false }
+            renewRoot()
+        }
+        pendingPick = route
+        return true
     }
 
     package func renewRoot() {
