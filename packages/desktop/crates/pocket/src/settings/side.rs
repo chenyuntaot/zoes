@@ -123,6 +123,8 @@ pub(crate) struct HostRow {
     pub(crate) host: hosts::Host,
     pub(crate) link: Option<agents::hosts::Link>,
     pub(crate) shown: String,
+    pub(crate) glyph: &'static str,
+    pub(crate) default_glyph: &'static str,
     pub(crate) tint: Option<u32>,
     pub(crate) install: Option<Checklist>,
     pub(crate) notice: Option<String>,
@@ -373,6 +375,8 @@ impl Desktop {
                 HostRow {
                     link: self.fleet.hosts.links.get(&h.id).cloned(),
                     shown: self.host_name(&h.id),
+                    glyph: self.space_glyph(&space),
+                    default_glyph: self.default_space_glyph(&space),
                     tint: self.space_colour(&space),
                     install: self.fleet.installs.get(&h.id).cloned(),
                     notice: self.fleet.notices.get(&h.id).cloned(),

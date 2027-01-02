@@ -32,7 +32,6 @@ impl Desktop {
         let glyph = chosen_glyph(id, &prefs.space_icons);
         let tint = prefs.space_colours.get(id).copied();
         self.settings.update(cx, |s, cx| {
-            let default_glyph = s.side.hosts.rows.iter().find(|row| row.host.id == id).map_or(default_glyph, |row| s.ssh_default_glyph(&row.host));
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(default_name).default_value(name));
             let enter = cx.subscribe_in(&input, window, |s: &mut Settings, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) && s.menu.is_none() {
@@ -90,15 +89,16 @@ impl Settings {
 
     pub(super) fn appearance_sheet(&self, draft: &Appearance, at: (f32, f32), cx: &mut Context<Self>) -> Div {
         let name = field("Display name", &draft.name, false, self.has_focus(&draft.name, cx));
+        let default_glyph = self.side.hosts.rows.iter().find(|row| row.host.id == draft.id).map_or(draft.default_glyph, |row| row.default_glyph);
         let glyph = |value| div().size(px(16.)).flex().flex_none().items_center().justify_center().child(icon(value, 15., tint_text(draft.tint)));
         let colour =
             |value| div().size(px(14.)).rounded_full().flex_none().border_1().border_color(SEPARATOR_STRONG).when_some(value, |d, value| d.bg(rgb(value)));
         let glyph_label = draft.glyph.and_then(|picked| MACHINE_ICONS.iter().find(|(g, _)| *g == picked).map(|(_, label)| *label));
-        let icons = std::iter::once((None, "Automatic", glyph(draft.default_glyph))).chain(MACHINE_ICONS.iter().map(|&(g, label)| (Some(g), label, glyph(g))));
+        let icons = std::iter::once((None, "Automatic", glyph(default_glyph))).chain(MACHINE_ICONS.iter().map(|&(g, label)| (Some(g), label, glyph(g))));
         let icon_picker = self.appearance_picker(
             ICON_PICKER,
             "Machine icon",
-            (glyph_label.unwrap_or("Automatic"), glyph(draft.glyph.unwrap_or(draft.default_glyph))),
+            (glyph_label.unwrap_or("Automatic"), glyph(draft.glyph.unwrap_or(default_glyph))),
             draft.glyph,
             icons,
             |d, value| d.glyph = value,

@@ -133,21 +133,6 @@ pub(crate) fn link_color(link: Option<&Link>) -> Token {
 pub(super) type Other = (Stateful<Div>, Vec<AnyElement>, bool);
 
 impl Settings {
-    pub(super) fn ssh_default_glyph(&self, host: &Host) -> &'static str {
-        let os = self.monitor.watch.reach.get(&host.id).map(|r| r.os.as_str());
-        if host.windows || os == Some("windows") {
-            "machine-monitor"
-        } else if os == Some("darwin") {
-            "machine-mini"
-        } else {
-            "server"
-        }
-    }
-
-    pub(super) fn ssh_machine_glyph(&self, host: &Host) -> &'static str {
-        chosen_glyph(&host.id, &self.store.sidebar.space_icons).unwrap_or_else(|| self.ssh_default_glyph(host))
-    }
-
     /// A row whose click shows its machine's readings under the table.
     fn pickable(&self, id: &str, row: Div, form: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let picked = !self.side.hosts.read_only && self.monitor.watch.selected == id;
@@ -230,9 +215,9 @@ impl Settings {
 
     /// An SSH host's row and what opens under it: its password form, or its install's progress.
     fn host_line_row(&mut self, i: usize, cx: &mut Context<Self>) -> Other {
-        let HostRow { host: h, link, shown, tint, install, notice, stuck } = &self.side.hosts.rows[i];
+        let HostRow { host: h, link, shown, glyph: machine_glyph, tint, install, notice, stuck, .. } = &self.side.hosts.rows[i];
         let (h, link, shown, install, notice) = (h.clone(), link.clone(), shown.clone(), install.clone(), notice.clone());
-        let (tint, stuck) = (*tint, *stuck);
+        let (machine_glyph, tint, stuck) = (*machine_glyph, *tint, *stuck);
         let link = link.as_ref();
         let password_form = self.side.hosts.password.as_ref();
         let typing = password_form.is_some_and(|p| p.host.as_ref() == Some(&h.id));
@@ -251,7 +236,7 @@ impl Settings {
         let reading = (!trying).then(|| self.reading_line(&h.id, online)).flatten();
         let who = Who {
             id: SharedString::from(format!("machine-{}", h.id)),
-            icon: self.ssh_machine_glyph(&h),
+            icon: machine_glyph,
             tint,
             name: shown.clone(),
             glyph: if notice.is_some() { Glyph::Working } else { link_glyph(link) },

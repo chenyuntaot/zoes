@@ -94,6 +94,8 @@ pub(crate) fn on_status(info: &HostInfo, online: bool, opened_with: Option<&Opti
 pub(crate) struct Hosts {
     pub list: Vec<Host>,
     pub links: Links,
+    /// The OS learned from each host's successful connection probe, kept while the host is listed.
+    operating_systems: HashMap<String, String>,
     /// Each host's SOCKS port here, which its pages' `localhost` goes through.
     pub previews: HashMap<String, u16>,
     pub preview_keys: HashMap<String, [u8; 32]>,
@@ -107,6 +109,23 @@ pub(crate) enum Turn {
 }
 
 impl Hosts {
+    pub(crate) fn operating_system(&self, id: &str) -> Option<&str> {
+        self.operating_systems.get(id).map(String::as_str)
+    }
+
+    fn remember_operating_system(&mut self, host: &Host, os: &str) -> bool {
+        let id = &host.id;
+        if os.is_empty()
+            || self.operating_system(id) == Some(os)
+            || !self.links.online(id)
+            || !self.list.iter().any(|current| current.id == *id && current.target == host.target)
+        {
+            return false;
+        }
+        self.operating_systems.insert(id.clone(), os.into());
+        true
+    }
+
     fn replace(&mut self, entries: Vec<Entry>) -> Vec<Turn> {
         let gone: Vec<Host> = self.list.iter().filter(|h| !entries.iter().any(|e| e.id == h.id)).cloned().collect();
         for host in &gone {
@@ -131,7 +150,12 @@ impl Hosts {
             web::set_reach(&entry.id, entry.preview);
         }
         match self.list.iter_mut().find(|h| h.id == host.id) {
-            Some(shown) => *shown = host,
+            Some(shown) => {
+                if shown.target != host.target {
+                    self.operating_systems.remove(&host.id);
+                }
+                *shown = host;
+            }
             None => {
                 self.links.start(&host.id);
                 self.list.push(host);
@@ -156,6 +180,7 @@ impl Hosts {
     fn forget(&mut self, id: &str) {
         self.list.retain(|h| h.id != id);
         self.preview_keys.remove(id);
+        self.operating_systems.remove(id);
         if self.previews.remove(id).is_some() {
             web::set_reach(id, None);
         }
@@ -610,13 +635,13 @@ impl Desktop {
         let Some(host) = self.fleet.hosts.list.iter().find(|h| h.id == id).cloned() else { return };
         let id = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
-            let (client, endpoint, info) = cx
+            let (host, client, endpoint, info) = cx
                 .background_executor()
                 .spawn(async move {
                     let endpoint = host.endpoint();
                     let client = Arc::new(Client::to(&host.id, endpoint.clone()));
                     let info = client.status();
-                    (client, endpoint, info)
+                    (host, client, endpoint, info)
                 })
                 .await;
             this.update_in(cx, |d, window, cx| {
@@ -637,8 +662,12 @@ impl Desktop {
                     d.fleet.status_retries.insert(id.clone(), retry);
                     return;
                 };
+                let changed = d.fleet.hosts.remember_operating_system(&host, &info.os);
                 let status = on_status(&info, d.fleet.hosts.links.online(&id), d.fleet.tokens.get(&id), &endpoint.token);
                 if !status.serve {
+                    if changed {
+                        cx.notify();
+                    }
                     return;
                 }
                 if status.reopen {
@@ -1090,6 +1119,7 @@ mod tests {
         needs_update, on_status, removal, sign_in_error,
     };
     use agents::hosts::{Entry, Target};
+    use hosts::Host;
     use hosts::remote::HostInfo;
     use std::time::{Duration, Instant};
 
@@ -1149,6 +1179,37 @@ mod tests {
 
     fn online() -> Link {
         Link::Online { version: "1.4.2".into(), uptime: 0 }
+    }
+
+    #[test]
+    fn a_hosts_os_is_known_from_its_link_probe_and_forgotten_when_removed() {
+        let mut hosts = Hosts::default();
+        let entry_online = entry("build", online());
+        let host = Host::from(&entry_online);
+        hosts.update(entry_online);
+        assert!(hosts.remember_operating_system(&host, "darwin"));
+        assert_eq!(hosts.operating_system("build"), Some("darwin"));
+        hosts.update(entry("build", Link::Connecting));
+        assert!(!hosts.remember_operating_system(&host, "linux"));
+        assert_eq!(hosts.operating_system("build"), Some("darwin"));
+        hosts.replace(Vec::new());
+        assert_eq!(hosts.operating_system("build"), None);
+    }
+
+    #[test]
+    fn a_retargeted_host_uses_only_the_new_machines_os() {
+        let original = entry("build", online());
+        let replacement = Entry { target: Target::alias("new-machine"), ..entry("build", online()) };
+        let old_host = Host::from(&original);
+        let new_host = Host::from(&replacement);
+        let mut hosts = Hosts::default();
+        hosts.update(original);
+        assert!(hosts.remember_operating_system(&old_host, "darwin"));
+        hosts.update(replacement);
+        assert_eq!(hosts.operating_system("build"), None);
+        assert!(!hosts.remember_operating_system(&old_host, "darwin"));
+        assert!(hosts.remember_operating_system(&new_host, "windows"));
+        assert_eq!(hosts.operating_system("build"), Some("windows"));
     }
 
     #[test]

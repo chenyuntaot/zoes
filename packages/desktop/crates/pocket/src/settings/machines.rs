@@ -452,6 +452,22 @@ pub(super) fn small(id: impl Into<ElementId>, v: ui::Variant, label: impl IntoEl
     }
 }
 
+/// Permission controls identify the registered host even when display names or SSH addresses match.
+fn machine_access_name(shown: &str, host: Option<&hosts::Host>) -> String {
+    let (id, address) = host.map_or_else(|| (t(channel::this_machine!()), None), |host| (host.id.as_str(), Some(host.address())));
+    let mut label = id.to_string();
+    if let Some(address) = address.as_deref().filter(|address| *address != id) {
+        label.push_str(" · ");
+        label.push_str(address);
+    }
+    if shown != id && address.as_deref() != Some(shown) {
+        label.push_str(" (");
+        label.push_str(shown);
+        label.push(')');
+    }
+    label
+}
+
 impl Settings {
     pub(super) fn local_machine_name(&self) -> &str {
         self.store.sidebar.space_names.get("").map_or_else(|| t(channel::this_machine!()), String::as_str)
@@ -493,16 +509,16 @@ impl Settings {
             .children(self.monitor_view(cx).map(|m| m.mt(px(24.))))
     }
 
-    fn machine_policy_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn machine_policy_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let selected = &self.monitor.watch.selected;
         let machine = if selected == crate::handoff::THIS_MAC { "" } else { selected.as_str() };
         let policy = self.side.machine_policies.get(machine)?;
         let (name, mark) = if machine.is_empty() {
             let mark = crate::machines::chosen_glyph("", &self.store.sidebar.space_icons).unwrap_or(crate::util::LOCAL_ICON);
-            (self.local_machine_name(), mark)
+            (machine_access_name(self.local_machine_name(), None), mark)
         } else {
             let row = self.side.hosts.rows.iter().find(|h| h.host.id == machine)?;
-            (row.shown.as_str(), self.ssh_machine_glyph(&row.host))
+            (machine_access_name(&row.shown, Some(&row.host)), row.glyph)
         };
         let tint = crate::machines::tint_text(self.store.sidebar.space_colours.get(machine).copied());
         let values = ["ask", "run", "nothing"];
@@ -569,10 +585,11 @@ impl Settings {
         });
         let bridge = tasks.filter(|_| !machine.is_empty()).map(|settings| {
             let on = settings.through_mac;
+            let label = tf("Agents on {} can use other machines", &[&name]);
             let control = div()
                 .id("machine-tasks-through-mac")
                 .role(Role::Switch)
-                .aria_label(tf("Agents on {} can use other machines", &[name]))
+                .aria_label(label.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .cursor_pointer()
                 .child(ui::toggle("machine-tasks-through-mac-toggle", on))
@@ -582,8 +599,8 @@ impl Settings {
                     cx.emit(SettingsEvent::Hosts(super::HostsAct::Tasks(settings)));
                 }));
             let mut card = div().rounded(px(PANEL_RADIUS)).bg(SURFACE).px(px(16.)).child(super::row(
-                tf("Agents on {} can use other machines", &[name]),
-                Some(&tf("Through this Mac, while it's awake. {} gets no key to it.", &[name])),
+                label,
+                Some(&tf("Through this Mac, while it's awake. {} gets no key to it.", &[&name])),
                 control,
             ));
             if let Some(links) = &self.side.host_links {
@@ -591,7 +608,8 @@ impl Settings {
                     let source = machine.to_string();
                     let target = host.host.id.clone();
                     let on = links.iter().any(|link| link.source_id == source && link.target_id == target && link.enabled);
-                    let label = tf("{} can run tasks on {}", &[name, &host.shown]);
+                    let target_name = machine_access_name(&host.shown, Some(&host.host));
+                    let label = tf("{} can run tasks on {}", &[&name, &target_name]);
                     let control = div()
                         .id(SharedString::from(format!("machine-link-{target}")))
                         .role(Role::Switch)
@@ -609,6 +627,9 @@ impl Settings {
         });
         Some(
             div()
+                .id("machine-policy-card")
+                .role(Role::Group)
+                .aria_label(name.clone())
                 .mt(px(24.))
                 .flex()
                 .flex_col()
@@ -622,7 +643,7 @@ impl Settings {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(TEXT)
                         .child(icon(mark, 16., tint))
-                        .child(name.to_string()),
+                        .child(name),
                 )
                 .child(
                     div()
@@ -657,8 +678,19 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Counts, Glyph, bar_fraction, link_glyph};
+    use super::{Counts, Glyph, bar_fraction, link_glyph, machine_access_name};
     use agents::hosts::{Failure, Link};
+    use hosts::{Host, Target};
+
+    #[test]
+    fn access_controls_distinguish_registered_hosts_with_the_same_display_name_and_address() {
+        let host = Host { id: "build".into(), name: "build".into(), target: Target::alias("build"), windows: false, sandbox: None, socket: Default::default() };
+        let other =
+            Host { id: "build-2".into(), target: Target::Address { addr: "build".into(), port: 22, user: String::new(), key_file: None }, ..host.clone() };
+        assert_eq!(machine_access_name("Builder", Some(&host)), "build (Builder)");
+        assert_eq!(machine_access_name("Builder", Some(&other)), "build-2 · build (Builder)");
+        assert_eq!(machine_access_name("build", Some(&other)), "build-2 · build");
+    }
 
     #[test]
     fn the_count_names_what_is_ready_and_leaves_out_what_is_none() {

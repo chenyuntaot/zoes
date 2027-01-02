@@ -99,6 +99,14 @@ pub(crate) fn colour(space: &Space, saved: &HashMap<String, u32>, position: usiz
     saved.get(space.host().unwrap_or_default()).copied().or_else(|| space.host().map(|_| ACCENT_SWATCHES[position.saturating_sub(1) % ACCENT_SWATCHES.len()]))
 }
 
+fn ssh_default_glyph(os: Option<&str>, windows: bool) -> &'static str {
+    match (os, windows) {
+        (Some("windows"), _) | (_, true) => "machine-monitor",
+        (Some("darwin"), false) => "machine-mini",
+        _ => "server",
+    }
+}
+
 pub(crate) fn chosen_glyph(id: &str, saved: &HashMap<String, String>) -> Option<&'static str> {
     let glyph = saved.get(id)?;
     MACHINE_ICONS.iter().find(|(name, _)| *name == glyph.as_str()).map(|(name, _)| *name)
@@ -250,8 +258,11 @@ impl Desktop {
         match space.host() {
             None => LOCAL_ICON,
             Some(id) if self.fleet.cloud.plan.direct(id).is_some() || self.is_sandbox(id) => "cloud",
-            Some(id) if self.fleet.hosts.list.iter().any(|host| host.id == id && host.windows) => "machine-monitor",
-            Some(_) => "server",
+            Some(id) => {
+                let hosts = &self.fleet.hosts;
+                let windows = hosts.list.iter().any(|host| host.id == id && host.windows);
+                ssh_default_glyph(hosts.operating_system(id), windows)
+            }
         }
     }
 
@@ -344,7 +355,9 @@ fn attachment_error(name: &str, direct: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MACHINE_COLOURS, MACHINE_ICONS, MachineFilter, attachment_error, chosen_glyph, colour, common_session_machine, session_chat};
+    use super::{
+        MACHINE_COLOURS, MACHINE_ICONS, MachineFilter, attachment_error, chosen_glyph, colour, common_session_machine, session_chat, ssh_default_glyph,
+    };
     use crate::spaces::{Space, order};
     use std::collections::HashMap;
     use theme::*;
@@ -440,6 +453,15 @@ mod tests {
         assert_eq!(colour(&host("tenth"), &saved, ACCENT_SWATCHES.len() + 1), Some(ACCENT_SWATCHES[0]));
         assert_eq!(colour(&Space::Local, &saved, 0), None);
         assert_eq!(colour(&Space::Local, &[(String::new(), 0x234567)].into(), 0), Some(0x234567));
+    }
+
+    #[test]
+    fn an_automatic_ssh_icon_uses_the_os_from_the_connection() {
+        assert_eq!(ssh_default_glyph(Some("darwin"), false), "machine-mini");
+        assert_eq!(ssh_default_glyph(Some("windows"), false), "machine-monitor");
+        assert_eq!(ssh_default_glyph(None, true), "machine-monitor");
+        assert_eq!(ssh_default_glyph(Some("linux"), false), "server");
+        assert_eq!(ssh_default_glyph(None, false), "server");
     }
 
     #[test]
