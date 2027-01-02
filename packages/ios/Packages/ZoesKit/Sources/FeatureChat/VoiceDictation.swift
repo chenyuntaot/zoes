@@ -16,17 +16,14 @@
         private var selected: String
         private(set) var download = Download.idle
         private(set) var receivedMB = 0
-        private enum Capture { case idle, requesting, recording(Date), waiting, finishing }
+        private enum Capture { case idle, requesting, recording, waiting, finishing }
         private var capture = Capture.idle
-        var started: Date? {
-            if case .recording(let date) = capture { return date }
-            return nil
-        }
-        var waitingForModel: Bool {
-            if case .waiting = capture { return true }
-            return false
-        }
-        private(set) var level: Float = 0
+        var recording: Bool { capture == .recording }
+        var waitingForModel: Bool { capture == .waiting }
+        private(set) var levels: [Float] = []
+        private(set) var sending = false
+        private var unseen: VoiceDictation?
+        private var holdDraft: (@MainActor (Bool) -> Void)?
         private(set) var transcript = ""
         var error: String?
         var language: String {
@@ -102,7 +99,7 @@
             download = .idle
         }
 
-        func mic(_ finished: @escaping @MainActor (String) -> Void) {
+        func mic(holdDraft: @escaping @MainActor (Bool) -> Void, _ finished: @escaping @MainActor (_ words: String, _ send: Bool) -> Void) {
             guard !active, download != .asking else { return }
             if download == .idle {
                 guard VoiceModels.missing(selected).isEmpty else { return chooseLanguage() }
@@ -116,11 +113,13 @@
                     self.transcript = text
                     return
                 }
+                let send = self.sending
                 self.cancel()
                 if text.isEmpty { self.error = "Couldn’t transcribe audio. Try again." }
-                else { finished(text) }
+                else { finished(text, send) }
             }
             take = recording
+            self.holdDraft = holdDraft
             capture = .requesting
             if download == .ready { recording.write(language: selected) }
             Task { [self] in
@@ -128,15 +127,14 @@
                 do {
                     try await microphone.start { [weak self] samples in
                         recording.push(samples)
-                        let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
                         Task { @MainActor in
                             guard let self, self.take === recording else { return }
-                            self.level = min(1, peak * 5)
+                            self.levels = VoiceLevels.adding(samples, to: self.levels)
                         }
                     } interrupted: { [weak self] in
                         self?.stop()
                     }
-                    if take === recording { capture = .recording(Date()) }
+                    if take === recording { capture = .recording }
                 } catch {
                     guard take === recording else { return }
                     cancel()
@@ -159,13 +157,28 @@
             take?.end()
         }
 
+        func send() {
+            sending = true
+            stop()
+        }
+
+        /// The composer that owns this is gone, and words on their way out still have to be sent.
+        func finishUnseen() {
+            unseen = self
+            holdDraft?(true)
+        }
+
         func cancel() {
             microphone.stop()
             take?.discard()
             take = nil
             capture = .idle
             transcript = ""
-            level = 0
+            levels = []
+            sending = false
+            holdDraft?(false)
+            holdDraft = nil
+            unseen = nil
         }
     }
 #endif

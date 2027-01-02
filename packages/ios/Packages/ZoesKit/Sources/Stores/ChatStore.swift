@@ -63,6 +63,8 @@ public final class ChatStore: HostStore {
     public private(set) var closed = false
     /// Send was pressed while images upload: the draft goes once they land.
     public private(set) var armed = false
+    /// A dictation was sent and the chat left before its last words came: the draft is theirs until they do.
+    public var awaitsWords = false
     /// The ask an answer is on its way to, until pocketd says it's resolved or the answer fails.
     public private(set) var answering: String?
     /// The last ask pocketd said is answered, here or anywhere else.
