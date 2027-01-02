@@ -29,14 +29,29 @@ func (codex) identity(s *Store, id string) person {
 	return person{claims.Email, claims.Auth.AccountID, title(claims.Auth.Plan)}
 }
 
+// A ChatGPT access token is a login, expired or not. An API key is one too.
+// So is the provider selected in config.toml when that provider sets
+// requires_openai_auth to false: Codex runs it with no ChatGPT account.
+// Only the access token can expire.
 func (codex) status(s *Store, id string) (bool, bool) {
 	a := s.codexAuth(id)
-	return a.Tokens.AccessToken != "", a.expired(time.Now())
+	if a.Tokens.AccessToken != "" {
+		return true, a.expired(time.Now())
+	}
+	if a.apiKey() != "" || codexSkipsOpenAIAuth(s.Dir(providers.Codex.ID, id)) {
+		return true, false
+	}
+	return false, false
 }
 
 func (codex) usage(ctx context.Context, s *Store, id string) (Usage, error) {
 	now := time.Now()
 	a := s.codexAuth(id)
+	// Only a ChatGPT token has a usage endpoint. An API key or a provider that
+	// needs no OpenAI login must not be asked for one.
+	if a.Tokens.AccessToken == "" {
+		return Usage{}, fmt.Errorf("no chatgpt access token")
+	}
 	if a.expired(now) {
 		return Usage{}, fmt.Errorf("token expired")
 	}
@@ -74,11 +89,21 @@ func (w *codexWindow) window() *Window {
 }
 
 type codexAuth struct {
+	// APIKey is what `codex login --with-api-key` writes. A pointer keeps a null
+	// in the file from rejecting the tokens beside it.
+	APIKey *string `json:"OPENAI_API_KEY"`
 	Tokens struct {
 		IDToken     string `json:"id_token"`
 		AccessToken string `json:"access_token"`
 		AccountID   string `json:"account_id"`
 	} `json:"tokens"`
+}
+
+func (a codexAuth) apiKey() string {
+	if a.APIKey == nil {
+		return ""
+	}
+	return *a.APIKey
 }
 
 func (a codexAuth) expired(now time.Time) bool {
