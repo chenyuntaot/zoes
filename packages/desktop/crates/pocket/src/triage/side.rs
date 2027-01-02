@@ -1,3 +1,4 @@
+use crate::spaces::Space;
 use crate::status::Status;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ pub(crate) struct Asker {
 pub(crate) struct Side {
     /// By the PR's URL.
     pub(crate) sessions: HashMap<String, Session>,
+    /// Current display names for machines with cached sign-in state.
+    pub(super) machine_names: HashMap<Space, String>,
     /// The project whose origin is the open PR's repository, where a session on it can start.
     pub(crate) project: Option<String>,
     /// `None` when Settings turned the agent's writing off.
@@ -44,6 +47,16 @@ pub(crate) struct Side {
     pub(crate) minute: u64,
     /// Where avatars and the PRs' pictures are kept.
     pub(crate) home: PathBuf,
+}
+
+impl Side {
+    pub(super) fn machine_name<'a>(&'a self, space: &'a Space) -> &'a str {
+        self.machine_names.get(space).map(String::as_str).unwrap_or_else(|| space.host().unwrap_or_else(|| i18n::t(channel::this_machine!())))
+    }
+
+    pub(super) fn machine_labels(&self, spaces: &[Space]) -> String {
+        spaces.iter().map(|space| self.machine_name(space)).collect::<Vec<_>>().join(", ")
+    }
 }
 
 #[cfg(test)]

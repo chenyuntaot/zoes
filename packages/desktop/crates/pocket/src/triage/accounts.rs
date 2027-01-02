@@ -28,16 +28,16 @@ impl Triage {
             let on = !self.list.off.contains(&account.login);
             let failed = self.failures.contains_key(&account.login);
             let note = if account.away {
-                i18n::tf("{} isn't connected", &[&account.machines[0]])
+                i18n::tf("{} isn't connected", &[self.side.machine_name(&account.machines[0])])
             } else if self.refused_login(&account.login) {
                 match hosts::split(&account.dir).0 {
-                    Some(_) => i18n::tf("Run {} on {}", &[SIGN_IN, &account.machines[0]]),
+                    Some(_) => i18n::tf("Run {} on {}", &[SIGN_IN, self.side.machine_name(&account.machines[0])]),
                     None => i18n::tf("Signed out. Run {}", &[SIGN_IN]),
                 }
             } else if failed {
                 i18n::t("Couldn't read it; may be out of date").to_string()
             } else {
-                account.machines.join(", ")
+                self.side.machine_labels(&account.machines)
             };
             let login = account.login.clone();
             div()
@@ -74,7 +74,7 @@ impl Triage {
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(TriageEvent::Reload)))
         });
         let absent = self.absent.iter().enumerate().map(|(i, a)| {
-            let said = i18n::tf(if a.installed { "{} isn't signed in to GitHub" } else { "{} has no GitHub CLI" }, &[&a.machine]);
+            let said = i18n::tf(if a.installed { "{} isn't signed in to GitHub" } else { "{} has no GitHub CLI" }, &[self.side.machine_name(&a.machine)]);
             div().px(px(10.)).py(px(6.)).flex().flex_col().gap(px(6.)).text_size(px(12.5)).text_color(TEXT_2).child(said).child(self.command(
                 ("triage-command", i),
                 if a.installed { SIGN_IN } else { INSTALL },

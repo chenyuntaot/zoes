@@ -5,7 +5,6 @@ use super::{Prompt, Side, Triage, TriageEvent};
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{HAS_LIGHTS, Layout, Screen, bar_toggle_shown};
 use crate::panels::CARD_FRAME;
-use crate::spaces::Space;
 use crate::status::{self, Status};
 use crate::util::now_ms;
 use gpui_kit::*;
@@ -28,7 +27,7 @@ impl Desktop {
     }
 
     fn sync_triage_projects(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let sidebar = (self.aside.merges.revision(), self.machine_filter(), self.space_name(&Space::Local));
+        let sidebar = (self.aside.merges.revision(), self.machine_filter());
         if self.github.triage.read(cx).sidebar == sidebar {
             return false;
         }
@@ -49,7 +48,7 @@ impl Desktop {
     }
 
     fn load_triage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let machines = machines(&self.space_name(&Space::Local), self.projects(cx), |host| self.host_name(host));
+        let machines = machines(self.projects(cx));
         let gh = self.github.accounts.gh(None);
         self.github.triage.update(cx, |t, cx| t.load(machines, gh, window, cx));
     }
@@ -65,13 +64,19 @@ impl Desktop {
 
     fn triage_side(&self, window: &Window, cx: &mut Context<Self>) -> Side {
         let (pad, toggle) = self.bar_start(10., cx);
-        let repo = self.github.triage.read(cx).list.open.as_ref().map(|i| i.repo.clone());
+        let triage = self.github.triage.read(cx);
+        let repo = triage.list.open.as_ref().map(|i| i.repo.clone());
+        let mut machine_names = HashMap::new();
+        for space in triage.accounts.iter().flat_map(|account| &account.machines).chain(triage.absent.iter().map(|absent| &absent.machine)) {
+            machine_names.entry(space.clone()).or_insert_with(|| self.space_name(space));
+        }
         let project = repo.and_then(|r| self.project_for_repo(&r, cx));
         let git = &self.store.git;
         let width = f32::from(window.viewport_size().width);
         let lead = self.lead_width(cx);
         Side {
             sessions: self.triage_sessions(cx),
+            machine_names,
             project,
             asks: git.ai.then(|| Asker { name: provider_name(&git.agent), argv: git.filter_argv(&self.store.agents.command(&git.agent)) }),
             observe_only: self.agents.observe_only(),

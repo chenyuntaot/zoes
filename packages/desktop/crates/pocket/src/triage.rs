@@ -85,7 +85,7 @@ struct Detail {
 
 pub(crate) struct Triage {
     list: Listing,
-    sidebar: (Option<u64>, crate::machines::MachineFilter, String),
+    sidebar: (Option<u64>, crate::machines::MachineFilter),
     projects: Vec<(String, String)>,
     rows: ListState,
     dragged_width: Option<f32>,
@@ -234,7 +234,7 @@ impl Triage {
             page: Some(Page {
                 repo: item.repo.clone(),
                 account: item.account.clone(),
-                machines: self.account(&item.account).map(|a| a.machines.join(", ")).unwrap_or_default(),
+                machines: self.account(&item.account).map(|a| self.side.machine_labels(&a.machines)).unwrap_or_default(),
                 asked: item.asked,
                 mine: item.mine(),
                 loading: !detail.read && !detail.failed,
