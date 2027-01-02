@@ -15,7 +15,7 @@ mod timeline;
 
 pub(crate) use card::{glyph_slot, review_icon, row, small};
 pub(crate) use images::Saved;
-pub(crate) use page::{INSET, READABLE};
+pub(crate) use page::{INSET, READABLE, checks_badge};
 
 use crate::git_ui::pull_requests::PrItem;
 use crate::sidebar::fold::Closing;
@@ -211,11 +211,11 @@ pub(crate) fn checks_summary(pr: &Pr) -> String {
 }
 
 /// The Status row: its glyph, what it says and its colour.
-pub(crate) fn status_label(pr: &Pr) -> (&'static str, &'static str, Token) {
-    match pr.state {
+pub(crate) fn status_label(state: PrState, draft: bool) -> (&'static str, &'static str, Token) {
+    match state {
         PrState::Merged => ("merge", "Merged", MERGED_TEXT),
         PrState::Closed => ("pull-request-closed", "Closed", FAILED_TEXT),
-        _ if pr.draft => ("pull-request-draft", "Draft", TEXT_3),
+        _ if draft => ("pull-request-draft", "Draft", TEXT_3),
         _ => ("pull-request", "Ready for review", SUCCESS_TEXT),
     }
 }
@@ -341,12 +341,12 @@ impl Sent {
     }
 }
 
-/// Which of the panel's two views is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum PrView {
     #[default]
     Main,
     Conversation,
+    Checks,
 }
 
 /// The panel's choices and what agents were sent, apart from the inputs so it tests without a window.
@@ -365,6 +365,7 @@ pub(crate) struct Track {
     pub(crate) expanded: HashSet<String>,
     /// Descriptions, reviews and comments folded to their heading.
     folded: HashSet<String>,
+    toggled_checks: HashSet<String>,
     closing: Closing<String>,
     /// Folds opened a moment ago, whose body mounts afresh and so must spring from shut.
     opening: Closing<String>,
@@ -494,6 +495,11 @@ impl Track {
 
     pub(crate) fn unread(&self, pr: &Pr) -> bool {
         said(pr) > self.seen.get(&pr.url).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn reset_checks(&mut self) {
+        self.checks_open = false;
+        self.toggled_checks.clear();
     }
 
     pub(crate) fn toggle_checks(&mut self) {
@@ -746,6 +752,7 @@ pub(crate) struct PrSide {
     pub(crate) drafts: HashMap<String, Draft>,
     pub(crate) main_scroll: ScrollHandle,
     pub(crate) conversation_scroll: ScrollHandle,
+    checks: page::CheckList,
     /// The worktree whose PR the composer writes.
     pub(crate) composing: Option<String>,
     composer: composer::Composer,
@@ -818,6 +825,7 @@ impl PrSide {
             asking_changes: false,
             main_scroll: ScrollHandle::new(),
             conversation_scroll: ScrollHandle::new(),
+            checks: page::CheckList::default(),
             avatars: avatars::Avatars::default(),
             images: images::Images::default(),
             lightbox: None,
@@ -840,7 +848,13 @@ impl PrSide {
 
     pub(crate) fn set(&mut self, frame: PrFrame, cx: &mut Context<Self>) {
         if self.frame != frame {
+            if self.frame.tree != frame.tree {
+                self.checks = page::CheckList::default();
+            }
             self.frame = frame;
+            if self.track.view == PrView::Checks {
+                self.layout_checks();
+            }
             crate::region::notify_after_draw(cx);
         }
     }
@@ -864,6 +878,9 @@ impl PrSide {
     pub(crate) fn show_view(&mut self, view: PrView, cx: &mut Context<Self>) {
         if self.track.view != view {
             self.track.view = view;
+            if view == PrView::Checks {
+                self.layout_checks();
+            }
             self.shut_menus(cx);
             cx.notify();
         }
@@ -1159,6 +1176,11 @@ impl PrSide {
         self.comment.update(cx, |s, cx| s.set_value(text, window, cx));
     }
 
+    pub(crate) fn copy_branch(&mut self, head: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(head.to_string()));
+        self.notify_pr(format!("Copied {head}"), None, cx);
+    }
+
     pub(crate) fn copy_link(&mut self, url: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(url));
         self.notify_pr("Copied the link".into(), None, cx);
@@ -1319,7 +1341,7 @@ mod tests {
 
     #[test]
     fn a_fix_lists_each_failed_check_with_its_log_then_each_thread_with_the_code_it_is_on() {
-        let check = Check { name: "test".into(), outcome: Outcome::Failed, url: "https://github.com/acme/app/actions/runs/1".into() };
+        let check = Check { name: "test".into(), outcome: Outcome::Failed, url: "https://github.com/acme/app/actions/runs/1".into(), job: None };
         let t = thread("T1");
         assert_eq!(
             fix_prompt(&pr(), &[&check], &[&t]),
@@ -1429,7 +1451,7 @@ mod tests {
     }
 
     fn check(name: &str, outcome: Outcome) -> Check {
-        Check { name: name.into(), outcome, url: String::new() }
+        Check { name: name.into(), outcome, url: String::new(), job: None }
     }
 
     fn holding() -> Pr {
@@ -1647,10 +1669,10 @@ mod tests {
 
     #[test]
     fn the_status_row_says_merged_closed_draft_or_ready_for_review() {
-        assert_eq!(status_label(&Pr { state: PrState::Merged, draft: true, ..pr() }).1, "Merged");
-        assert_eq!(status_label(&Pr { state: PrState::Closed, ..pr() }).1, "Closed");
-        assert_eq!(status_label(&Pr { draft: true, ..pr() }), ("pull-request-draft", "Draft", TEXT_3));
-        assert_eq!(status_label(&pr()), ("pull-request", "Ready for review", SUCCESS_TEXT));
+        assert_eq!(status_label(PrState::Merged, true).1, "Merged");
+        assert_eq!(status_label(PrState::Closed, false).1, "Closed");
+        assert_eq!(status_label(PrState::Open, true), ("pull-request-draft", "Draft", TEXT_3));
+        assert_eq!(status_label(PrState::Open, false), ("pull-request", "Ready for review", SUCCESS_TEXT));
     }
 
     #[test]
