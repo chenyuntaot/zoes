@@ -79,7 +79,7 @@ The Cursor, Grok, OpenCode, Pi, omp, fx, Hermes and Antigravity icons (`crates/t
 
 ## Agent marks
 
-The GitHub Copilot, Kimi, Cline, Mistral Vibe and DeepSeek Harness icons (`crates/theme/assets/icons/{copilot,kimi,kimi-dot,cline,vibe,deepseek}.svg`) are each project's logo, drawn as one path:
+The GitHub Copilot, Kimi, Cline, Mistral Vibe and DeepSeek Harness icons (`crates/theme/assets/icons/{copilot,kimi,kimi-dot,cline,vibe,deepseek}.svg`) are each project's logo, redrawn as one path:
 
 - `copilot`: `icons/copilot-24.svg` from [primer/octicons](https://github.com/primer/octicons), MIT
 - `kimi`, `kimi-dot`: the `kimi` mark from [Simple Icons](https://simpleicons.org), CC0 1.0, split so its dot takes Kimi's blue
