@@ -1,22 +1,32 @@
 package app.zoes.android.shell
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import app.zoes.android.chat.ChatScreen
 import app.zoes.android.chat.SubAgentScreen
 import app.zoes.android.design.Detent
 import app.zoes.android.design.LocalToasts
+import app.zoes.android.design.Mascot
+import app.zoes.android.design.Mood
 import app.zoes.android.design.Sheet
 import app.zoes.android.design.ToastHost
 import app.zoes.android.design.Zoes
@@ -40,6 +50,7 @@ import app.zoes.android.settings.SettingsScreen
 import app.zoes.stores.AppModel
 import app.zoes.stores.HostModel
 import app.zoes.wire.DiffAt
+import kotlinx.coroutines.delay
 
 /**
  * The one place a `Route` meets a screen. With no machine paired the app is its pairing flow, and pairing another is a
@@ -69,7 +80,12 @@ fun RootView(app: AppModel, incoming: String?, onIncomingShown: () -> Unit) {
     }
     CompositionLocalProvider(LocalToasts provides toasts, LocalEndedActions provides ended) {
         Box(Modifier.fillMaxSize().background(Zoes.colors.bg)) {
-            if (hosts.isEmpty()) {
+            if (awaitingStartup(app, pairing = incoming != null || nav.pairing != null)) {
+                Mascot(
+                    Mood.LOADING, 88.dp,
+                    Modifier.align(Alignment.Center).progressSemantics().semantics { contentDescription = "Loading Zoes" },
+                )
+            } else if (hosts.isEmpty()) {
                 LaunchedEffect(Unit) { nav.reset() }
                 key(nav.pairing) {
                     PairingView(app, nav.pairing?.link, nav.pairing?.knownHost, intro = true, onPaired = { nav.pairing = null })
@@ -85,6 +101,19 @@ fun RootView(app: AppModel, incoming: String?, onIncomingShown: () -> Unit) {
             ToastHost(Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
     }
+}
+
+@Composable
+private fun awaitingStartup(app: AppModel, pairing: Boolean): Boolean {
+    var deadline by retain { mutableLongStateOf(SystemClock.elapsedRealtime() + 5_000L) }
+    if (deadline == 0L) return false
+    val selected by app.selected.collectAsState()
+    val waiting = !pairing && app.host(selected)?.state?.collectAsState()?.value?.awaitingInitialLists == true
+    LaunchedEffect(waiting) {
+        if (waiting) delay(deadline - SystemClock.elapsedRealtime())
+        deadline = 0L
+    }
+    return waiting
 }
 
 @Composable

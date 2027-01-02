@@ -6,10 +6,12 @@ import app.zoes.wire.AgentList
 import app.zoes.wire.AgentStatus
 import app.zoes.wire.AgentSummary
 import app.zoes.wire.AgentUpdate
+import app.zoes.wire.Caps
 import app.zoes.wire.HelloOk
 import app.zoes.wire.PermissionAsk
 import app.zoes.wire.PermissionRequest
 import app.zoes.wire.PermissionResolved
+import app.zoes.wire.ProjectList
 import app.zoes.wire.Scope
 import app.zoes.wire.ServerMessage
 import app.zoes.wire.ToolDetail
@@ -27,6 +29,24 @@ class HostStateTest {
     private fun HostState.got(vararg messages: ServerMessage) = messages.fold(this) { s, m -> s.on(ConnectionEvent.Message(m)) }
 
     private val hello = HelloOk("s1", "studio", 3, scopes = listOf(Scope.OBSERVE, Scope.DRIVE))
+
+    @Test
+    fun `startup waits for each supported list even when empty`() {
+        val connected = HostState().on(ConnectionEvent.Connected(hello.copy(caps = listOf(Caps.WORKSPACE))))
+        val sessions = AgentList(emptyList())
+        val projects = ProjectList(emptyList())
+        assertTrue(HostState().awaitingInitialLists)
+        assertTrue(connected.got(sessions).awaitingInitialLists)
+        assertTrue(connected.got(projects).awaitingInitialLists)
+        assertFalse(connected.got(sessions, projects).awaitingInitialLists)
+        assertFalse(HostState().on(ConnectionEvent.Connected(hello)).got(sessions).awaitingInitialLists)
+    }
+
+    @Test
+    fun `a dropped or refused connection ends the startup wait`() {
+        assertFalse(HostState().on(ConnectionEvent.Closed(CloseOutcome.Retrying(1.0))).awaitingInitialLists)
+        assertFalse(HostState().on(ConnectionEvent.Closed(CloseOutcome.Revoked)).awaitingInitialLists)
+    }
 
     @Test
     fun `an agent list replaces the sessions and leaves closed ones out`() {

@@ -43,12 +43,19 @@ data class HostState(
     val locals: List<Local> = emptyList(),
     /** An agent list has come since the app opened the machine, so an empty one means no sessions. */
     val loaded: Boolean = false,
+    private val projectsListed: Boolean = false,
     /** When the machine went, in ms; null while it is there. */
     val offlineSince: Long? = null,
     /** The user asked for a dial, and it is under way. */
     val retrying: Boolean = false,
 ) {
     val online get() = link is Link.Online
+
+    val awaitingInitialLists get() = when (link) {
+        Link.Connecting -> true
+        Link.Online -> !loaded || (hello?.has(Caps.WORKSPACE) == true && !projectsListed)
+        Link.Offline, is Link.Ended -> false
+    }
 
     fun may(scope: String) = hello?.may(scope) ?: false
 
@@ -75,7 +82,7 @@ data class HostState(
             is AgentUpdate -> withAgents(upsert(message.agent))
             is PermissionAsk -> copy(requests = requests.filter { it.requestId != message.request.requestId } + message.request)
             is PermissionResolved -> copy(requests = requests.filter { it.requestId != message.requestId })
-            is ProjectList -> copy(projects = message.projects)
+            is ProjectList -> copy(projects = message.projects, projectsListed = true)
             is LocalList -> copy(locals = message.locals)
             is HostChanged -> copy(hello = hello?.copy(host = message.host))
             else -> this

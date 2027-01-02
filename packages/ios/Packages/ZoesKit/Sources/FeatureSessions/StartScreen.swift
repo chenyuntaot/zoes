@@ -24,9 +24,13 @@ public struct StartScreen: View {
         self.sent = sent
     }
 
+    package static func startingHost(_ host: HostModel, all: [HostModel]?) -> HostModel {
+        HomeMachines(current: host, all: all).starting
+    }
+
     public var body: some View {
         NewSessionView(
-            host: HomeMachines(current: host, all: all).starting, project: .first, place: nil, defaults: .standard,
+            host: Self.startingHost(host, all: all), project: .first, place: nil, defaults: .standard,
             root: .init(appHost: host, followsApp: all == nil, showDrawer: showDrawer), resume: { launch?.resumeRoot($0) ?? $0 }, picked: picked, sent: sent)
             .id(launch?.rootId)
             // Another machine picked while one starts a session: that start goes on, listed in its machine's drawer.

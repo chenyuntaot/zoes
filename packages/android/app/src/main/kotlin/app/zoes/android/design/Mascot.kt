@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -21,35 +22,41 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 
-enum class Mood { WAITING, STUCK, HAPPY }
+enum class Mood { WAITING, STUCK, HAPPY, LOADING }
 
 @Composable
 fun Mascot(mood: Mood = Mood.WAITING, size: Dp = 96.dp, modifier: Modifier = Modifier) {
-    val still = reduceMotion() || mood != Mood.WAITING
+    val loading = mood == Mood.LOADING
+    val still = reduceMotion() || (!loading && mood != Mood.WAITING)
     val now by rememberClock(running = !still)
+    val start = remember(mood) { System.currentTimeMillis() }
     val dark = Zoes.colors.dark
     val base = painterResource(R.drawable.mascot_base)
     val middle = painterResource(R.drawable.mascot_middle)
     val head = painterResource(R.drawable.mascot_head)
-    val stars = painterResource(R.drawable.mascot_stars)
+    val stars = if (loading) null else painterResource(R.drawable.mascot_stars)
     val eyes = painterResource(
         when (mood) {
-            Mood.WAITING -> R.drawable.mascot_eyes
+            Mood.WAITING, Mood.LOADING -> R.drawable.mascot_eyes
             Mood.STUCK -> R.drawable.mascot_oops
             Mood.HAPPY -> R.drawable.mascot_happy
         },
     )
     Canvas(modifier.size(size, size * 1.1f)) {
-        val look = if (still) Look.of(mood) else Look.waiting(loop(now, BEAT_MS))
-        glow(dark)
-        translate(top = (this.size.height - this.size.width) / 2) {
+        val look = when {
+            still -> Look.of(mood)
+            loading -> Look.loading(loop(now - start, 1_800))
+            else -> Look.waiting(loop(now, BEAT_MS))
+        }
+        if (!loading) glow(dark)
+        translate(top = (this.size.height - this.size.width) / 2 - look.lift.toPx()) {
             scale(this.size.width / 256f, pivot = Offset.Zero) {
                 sheet(base, x = 1.5f * look.flutter, y = 7 * look.flutter)
                 sheet(middle, x = -2 * look.flutter, y = 4 * look.flutter)
                 sheet(head)
                 // Close the eyes around y = 118 on the 256-unit artboard.
                 sheet(eyes, x = 10 * look.glance, y = (1 - look.lid) * 118 + 2 * look.glance, height = 256 * look.lid)
-                sheet(stars, alpha = look.sparkle)
+                if (stars != null) sheet(stars, alpha = look.sparkle)
             }
         }
     }
@@ -59,20 +66,24 @@ private fun DrawScope.sheet(painter: Painter, x: Float = 0f, y: Float = 0f, heig
     translate(x, y) { with(painter) { draw(Size(256f, height), alpha) } }
 }
 
-private data class Look(val glance: Float = 0f, val flutter: Float = 0f, val lid: Float = 1f, val sparkle: Float = 0.75f) {
+private data class Look(val glance: Float = 0f, val flutter: Float = 0f, val lid: Float = 1f, val sparkle: Float = 0.75f, val lift: Dp = 0.dp) {
     companion object {
         fun of(mood: Mood) = when (mood) {
-            Mood.WAITING -> Look()
+            Mood.WAITING, Mood.LOADING -> Look()
             Mood.STUCK -> Look(sparkle = 0f)
             Mood.HAPPY -> Look(sparkle = 1f)
         }
+
+        private fun blink(t: Float, at: Float, half: Float) = 0.1f + 0.9f * (abs(t - at) / half).coerceAtMost(1f)
+
+        fun loading(t: Float) = Look(lid = blink(t, 0.5f, 0.05f), lift = (2.5f * (1f - cos(2 * PI * t).toFloat())).dp)
 
         fun waiting(t: Float): Look {
             fun ease(u: Float) = 0.5f - 0.5f * cos(PI * u.coerceIn(0f, 1f)).toFloat()
             return Look(
                 glance = ease((t - 0.32f) / 0.06f) - ease((t - 0.88f) / 0.06f),
                 flutter = ease((t - 0.36f) / 0.07f) - ease((t - 0.54f) / 0.07f),
-                lid = 0.1f + 0.9f * (abs(t - 0.82f) / 0.02f).coerceAtMost(1f),
+                lid = blink(t, 0.82f, 0.02f),
                 sparkle = 0.65f + 0.35f * (1 - ease(abs(t - 0.11f) / 0.11f)),
             )
         }

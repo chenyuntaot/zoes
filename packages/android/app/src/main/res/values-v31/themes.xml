@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Zoes" parent="Theme.ZoesBase">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_zoe</item>
+    </style>
+</resources>

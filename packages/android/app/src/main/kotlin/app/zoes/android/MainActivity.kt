@@ -27,6 +27,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // The system fade would blank Zoe for a frame before Compose draws the same pose.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { it.remove() }
         if (savedInstanceState == null) incoming = intent.pairingLink()
         val model = (application as ZoesApplication).model
         val appearance = AppearanceSetting(this)

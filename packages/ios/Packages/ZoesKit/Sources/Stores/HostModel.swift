@@ -52,6 +52,14 @@ public final class HostModel: Identifiable {
     /// The Mac has sent its session list since this host was made, so a session it lacks is gone.
     public private(set) var agentsListed = false
 
+    public var awaitingInitialLists: Bool {
+        switch link {
+        case .connecting: true
+        case .online: !agentsListed || (hello?.has(Caps.workspace) == true && !workspace.loaded)
+        case .retrying, .ended: false
+        }
+    }
+
     @ObservationIgnored private var listener: Task<Void, Never>?
     /// The app is in front, as the scene last said; a new hello makes pocketd think so until it hears otherwise.
     @ObservationIgnored private var active = true

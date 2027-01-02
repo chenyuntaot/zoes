@@ -30,6 +30,7 @@ public struct RootView: View {
     @State private var navigator: Navigator
     @State private var launch = SessionLaunch()
     @State private var restored = false
+    @State private var launching = true
     @State private var importing: Importing?
     @SceneStorage("navigation") private var savedNavigation: Data?
     @AppStorage(Appearance.key) private var appearance = Appearance.system
@@ -49,8 +50,19 @@ public struct RootView: View {
     public var body: some View {
         GeometryReader { window in
             let fit = resolvedLayout(width: window.size.width)
+            let loading = launching && navigator.pairing == nil && !app.needsPairing
+                && (!restored || startupHost(for: fit)?.awaitingInitialLists == true)
             Group {
-                if app.needsPairing {
+                if loading {
+                    ZStack { Mascot(.loading, size: 88) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Loading Zoes")
+                        .task {
+                            if (try? await Task.sleep(for: .seconds(5))) != nil { launching = false }
+                        }
+                } else if app.needsPairing {
                     firstPairing
                 } else if fit == .pad {
                     PadRoot(app: app, navigator: navigator)
@@ -60,6 +72,9 @@ public struct RootView: View {
             }
             .padding(.top, fit == .phone ? windowInset(window) : 0)
             .screenBackground()
+            .onChange(of: loading, initial: true) { _, waiting in
+                if !waiting { launching = false }
+            }
         }
         .environment(\.sessionLaunch, launch)
         .onChange(of: navigator.activeLaunch) { _, route in launch.keep(route) }
@@ -69,8 +84,8 @@ public struct RootView: View {
         .task { await Task.detached(priority: .utility) { MaterialIcons.preload() }.value }
         #if os(iOS)
             // A second after the sessions show, unless a chat is already open: the first push then costs ~40% less.
-            .task(id: app.needsPairing) {
-                guard !app.needsPairing, (try? await Task.sleep(for: .seconds(1))) != nil, navigator.chats.isEmpty else { return }
+            .task(id: launching || app.needsPairing) {
+                guard !launching, !app.needsPairing, (try? await Task.sleep(for: .seconds(1))) != nil, navigator.chats.isEmpty else { return }
                 ChatPrewarm.run()
             }
         #endif
@@ -115,6 +130,12 @@ public struct RootView: View {
             }
             return true
         }
+    }
+
+    private func startupHost(for layout: Layout) -> HostModel? {
+        let host = navigator.homeHost(in: app)
+        guard layout == .phone, navigator.tab == .sessions, navigator.sessionsPath.isEmpty, navigator.allMachines, let host else { return host }
+        return StartScreen.startingHost(host, all: app.sessionHosts)
     }
 
     private var firstPairing: some View {

@@ -13,6 +13,34 @@ private func host() -> HostModel {
 @Suite("Host model")
 @MainActor
 struct HostModelTests {
+    @Test("Launch waits for both lists in either order, even when empty")
+    func launchLists() {
+        let agents = ServerMessage.agentList(.init(agents: []))
+        let projects = ServerMessage.projectList(.init(projects: []))
+        for (first, last) in [(agents, projects), (projects, agents)] {
+            let h = host()
+            #expect(h.awaitingInitialLists)
+            var hello = Sample.hello
+            hello.caps = [Caps.workspace]
+            h.apply([.connected(hello), .message(first)])
+            #expect(h.awaitingInitialLists)
+            h.apply([.message(last)])
+            #expect(!h.awaitingInitialLists)
+        }
+    }
+
+    @Test("Launch does not wait for unsupported project pushes or a failed connection")
+    func launchFallbacks() {
+        let h = host()
+        var hello = Sample.hello
+        hello.caps = []
+        h.apply([.connected(hello), .message(.agentList(.init(agents: [])))])
+        #expect(!h.awaitingInitialLists)
+        let offline = host()
+        offline.apply([.closed(.retrying(seconds: 1))])
+        #expect(!offline.awaitingInitialLists)
+    }
+
     @Test("hello.ok puts the Mac online under its own name, and the snapshot reaches the sessions")
     func connects() {
         let h = host()
