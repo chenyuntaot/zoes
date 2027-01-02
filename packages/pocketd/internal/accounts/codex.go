@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,10 @@ import (
 
 // CodexUsageURL is ChatGPT's usage endpoint; tests point it elsewhere.
 var CodexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
+
+// errNoChatGPTUsage is a login with nothing to ask ChatGPT for. A previous
+// token's cached limits must not keep blocking it.
+var errNoChatGPTUsage = errors.New("no chatgpt usage")
 
 type codex struct{}
 
@@ -30,9 +35,8 @@ func (codex) identity(s *Store, id string) person {
 }
 
 // A ChatGPT access token is a login, expired or not. An API key is one too.
-// So is the provider selected in config.toml when that provider sets
-// requires_openai_auth to false: Codex runs it with no ChatGPT account.
-// Only the access token can expire.
+// So is a provider Codex runs without an OpenAI login. Only the access token
+// can expire.
 func (codex) status(s *Store, id string) (bool, bool) {
 	a := s.codexAuth(id)
 	if a.Tokens.AccessToken != "" {
@@ -50,7 +54,7 @@ func (codex) usage(ctx context.Context, s *Store, id string) (Usage, error) {
 	// Only a ChatGPT token has a usage endpoint. An API key or a provider that
 	// needs no OpenAI login must not be asked for one.
 	if a.Tokens.AccessToken == "" {
-		return Usage{}, fmt.Errorf("no chatgpt access token")
+		return Usage{}, errNoChatGPTUsage
 	}
 	if a.expired(now) {
 		return Usage{}, fmt.Errorf("token expired")

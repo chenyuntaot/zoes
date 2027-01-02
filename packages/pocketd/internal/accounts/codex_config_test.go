@@ -232,7 +232,13 @@ requires_openai_auth = false
 [model_providers.openai]
 requires_openai_auth = true
 `, false, true},
-		{"the flag is absent", "model_provider = \"custom\"\n[model_providers.custom]\nname = \"custom\"\n", false, true},
+		{"the flag is absent", "model_provider = \"custom\"\n[model_providers.custom]\nname = \"custom\"\n", true, true},
+		{"a defined provider omits the flag", "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"http://127.0.0.1:9/v1\"\nenv_key = \"OPENAI_API_KEY\"\n", true, true},
+		{"ollama needs no login", "model_provider = \"ollama\"\n", true, true},
+		{"lmstudio needs no login", "model_provider = \"lmstudio\"\n", true, true},
+		{"ollama can still require a login", "model_provider = \"ollama\"\n[model_providers.ollama]\nrequires_openai_auth = true\n", false, true},
+		{"an unknown provider is not a login", "model_provider = \"nope\"\n", false, true},
+		{"openai omits the flag", "model_provider = \"openai\"\n[model_providers.openai]\nname = \"OpenAI\"\n", false, true},
 		{"the flag is true", "model_provider = \"openai\"\n[model_providers.openai]\nrequires_openai_auth = true\n", false, true},
 		{"the flag is a string", "model_provider = \"custom\"\n[model_providers.custom]\nrequires_openai_auth = \"false\"\n", false, true},
 		{"a comment is not the flag", "# requires_openai_auth = false\nmodel_provider = \"custom\"\n", false, true},
@@ -248,12 +254,19 @@ model_provider = "openai"
 requires_openai_auth = false
 `, false, true},
 		{"no provider selected", "[model_providers.custom]\nrequires_openai_auth = false\n", false, true},
-		{"later value wins", `
+		{"duplicate keys are invalid", `
 model_provider = "custom"
 [model_providers.custom]
 requires_openai_auth = true
 requires_openai_auth = false
+`, false, false},
+		{"a multiline string is valid", `
+model_provider = "custom"
+[model_providers.custom]
+name = """custom""""
+requires_openai_auth = false
 `, true, true},
+		{"a continued multiline provider name", "model_provider = \"\"\"\\   \ncustom\"\"\"\n[model_providers.custom]\nrequires_openai_auth = false\n", true, true},
 		{"a secret containing a hash stays inside its string", `
 model_provider = "custom"
 [model_providers.custom]
@@ -276,5 +289,36 @@ requires_openai_auth = false
 				t.Fatalf("skips = %v, want %v", got, tc.skip)
 			}
 		})
+	}
+}
+
+func TestACodexLoginWithoutAChatGPTTokenDropsCachedLimits(t *testing.T) {
+	s := store(t)
+	signInCodex(t, s, BuiltIn, "a@x.com")
+	s.mu.Lock()
+	if s.usage == nil {
+		s.usage = map[string]Usage{}
+	}
+	s.usage["codex/"+BuiltIn] = Usage{Session: &Window{Percent: 100, ResetsAt: time.Now().Add(time.Hour).UnixMilli()}}
+	s.mu.Unlock()
+	if err := s.Check("codex", BuiltIn, ""); err != ErrAtLimit {
+		t.Fatalf("cached limit: %v", err)
+	}
+	write(t, filepath.Join(s.Dir("codex", BuiltIn), "auth.json"), map[string]any{"OPENAI_API_KEY": "sk-test"})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("usage was requested after the ChatGPT token was gone")
+	}))
+	t.Cleanup(srv.Close)
+	old := CodexUsageURL
+	t.Cleanup(func() { CodexUsageURL = old })
+	CodexUsageURL = srv.URL
+
+	s.Refresh(context.Background(), BuiltIn)
+	a, _ := findCodex(s.List(none), BuiltIn)
+	if !a.SignedIn || a.Expired || a.Usage != nil {
+		t.Fatalf("%+v usage %+v", a, a.Usage)
+	}
+	if err := s.Check("codex", BuiltIn, ""); err != nil {
+		t.Fatal(err)
 	}
 }
