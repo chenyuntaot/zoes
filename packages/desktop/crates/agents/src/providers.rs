@@ -698,7 +698,10 @@ mod tests {
     #[test]
     fn claude_comes_first_so_an_unknown_pick_starts_it() {
         assert_eq!(known("gemini").id, "claude");
-        assert_eq!(IDS, ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe", "dsh"]);
+        assert_eq!(
+            IDS,
+            ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe", "dsh"]
+        );
     }
 
     #[test]
