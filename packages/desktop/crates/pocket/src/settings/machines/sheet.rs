@@ -18,7 +18,7 @@ fn alias_note(name: &str) -> String {
 
 const KEYS_NOTE: &str = "Signs in with your SSH keys and ~/.ssh/config.";
 
-fn field(label: &'static str, state: &Entity<InputState>, mono: bool, focused: bool) -> Div {
+pub(super) fn field(label: &'static str, state: &Entity<InputState>, mono: bool, focused: bool) -> Div {
     div()
         .flex_1()
         .min_w_0()

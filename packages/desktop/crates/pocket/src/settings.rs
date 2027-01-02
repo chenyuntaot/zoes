@@ -355,6 +355,7 @@ pub(crate) enum SettingsEvent {
     CloudRevoke(String),
     /// Dials an account machine again.
     ReconnectCloud(String),
+    MachineAppearance(String),
     /// Opens a link in the browser.
     OpenUrl(String),
     /// Retry after `desktop.json` couldn't be written.
@@ -445,6 +446,7 @@ pub struct Settings {
     /// Redraws the sign-in's countdown each second, for the code that expires at this time.
     pub(crate) cloud_tick: Option<(i64, Task<()>)>,
     pub(crate) monitor: monitor::Monitor,
+    machine_appearance: Option<machines::Appearance>,
     pub(crate) projects: projects::View,
     pub(crate) accounts_view: accounts::View,
     pub(crate) banners_denied: bool,
@@ -551,6 +553,7 @@ impl Settings {
             sign_in: crate::sign_in::SignIn::new(),
             cloud_tick: None,
             monitor,
+            machine_appearance: None,
             projects,
             accounts_view,
             banners_denied: false,
@@ -613,6 +616,7 @@ impl Settings {
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.section, self.back, self.fixed_open, self.found) = (Section::General, Return::default(), false, None);
         self.keyboard.stop();
+        self.machine_appearance = None;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
     }
 
@@ -622,6 +626,7 @@ impl Settings {
 
     pub fn show(&mut self, section: Section) {
         (self.section, self.found, self.menu, self.swatch) = (section, None, None, None);
+        self.machine_appearance = None;
         self.keyboard.stop();
     }
 
@@ -757,7 +762,10 @@ impl Settings {
     pub(crate) fn innermost(&self, cx: &App) -> Layer {
         innermost(
             self.menu.is_some() || self.swatch.is_some(),
-            self.side.hosts.form.as_ref().is_some_and(|f| f.open) || self.side.hosts.edit.as_ref().is_some_and(|e| e.host.is_some()) || self.signing_in(),
+            self.machine_appearance.is_some()
+                || self.side.hosts.form.as_ref().is_some_and(|f| f.open)
+                || self.side.hosts.edit.as_ref().is_some_and(|e| e.host.is_some())
+                || self.signing_in(),
             self.keyboard.recording.is_some(),
             !self.search.read(cx).value().is_empty(),
             self.section == Section::Projects && !self.projects.filter.read(cx).value().is_empty(),
@@ -1660,7 +1668,7 @@ impl Desktop {
                 cx.notify();
             }),
             Layer::Sheet => {
-                if !self.settings.update(cx, |s, cx| s.cancel_sign_in(cx)) {
+                if !self.settings.update(cx, |s, cx| s.cancel_sign_in(cx) || s.close_machine_appearance(cx)) {
                     if self.fleet.form.open {
                         self.dismiss_add_sheet(window, cx);
                     } else {
@@ -1757,6 +1765,7 @@ impl Desktop {
             SettingsEvent::Cloud(verb) => self.cloud_ask(*verb, cx),
             SettingsEvent::CloudRevoke(device) => self.cloud_revoke(device, cx),
             SettingsEvent::ReconnectCloud(host) => self.reconnect_cloud(host, cx),
+            SettingsEvent::MachineAppearance(id) => self.open_machine_appearance(id, window, cx),
             SettingsEvent::OpenUrl(url) => self.open_link(url, cx),
         }
     }

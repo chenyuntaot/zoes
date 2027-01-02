@@ -1,5 +1,6 @@
 use crate::git_ui::pull_requests::{badge, detail, glyph};
-use crate::sidebar::aside::{CardFrame, MachineMark};
+use crate::machines::MachineMark;
+use crate::sidebar::aside::CardFrame;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::{Duration, Instant};

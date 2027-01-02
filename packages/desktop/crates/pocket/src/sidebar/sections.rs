@@ -437,6 +437,7 @@ impl Desktop {
             mark: RowMark::Status,
             pr: None,
             under,
+            session_machine: self.session_machine(&cards),
             diff: None,
             age,
             was: None,

@@ -123,7 +123,7 @@ pub(crate) struct HostRow {
     pub(crate) host: hosts::Host,
     pub(crate) link: Option<agents::hosts::Link>,
     pub(crate) shown: String,
-    pub(crate) glyph: &'static str,
+    pub(crate) tint: Option<u32>,
     pub(crate) install: Option<Checklist>,
     pub(crate) notice: Option<String>,
     /// Its update can't run from here.
@@ -292,7 +292,14 @@ impl Desktop {
 
     /// This Mac, then each host pocketd links, then any host a project names that pocketd no longer lists.
     fn machines(&self, projects: &[String]) -> Vec<Machine> {
-        let here = Machine { host: None, name: channel::this_machine!().into(), glyph: crate::util::LOCAL_ICON, colour: None, state: MachineState::Local };
+        let space = crate::spaces::Space::Local;
+        let here = Machine {
+            host: None,
+            name: self.space_name(&space),
+            glyph: self.space_glyph(&space),
+            colour: self.space_colour(&space),
+            state: MachineState::Local,
+        };
         let linked = self.fleet.hosts.list.iter().filter(|h| h.sandbox.is_none()).map(|h| {
             let space = crate::spaces::Space::Host(h.id.clone());
             Machine {
@@ -366,7 +373,7 @@ impl Desktop {
                 HostRow {
                     link: self.fleet.hosts.links.get(&h.id).cloned(),
                     shown: self.host_name(&h.id),
-                    glyph: self.space_glyph(&space),
+                    tint: self.space_colour(&space),
                     install: self.fleet.installs.get(&h.id).cloned(),
                     notice: self.fleet.notices.get(&h.id).cloned(),
                     stuck: self.fleet.stuck.contains(&h.id),

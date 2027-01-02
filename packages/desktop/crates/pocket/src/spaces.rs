@@ -73,7 +73,10 @@ impl Desktop {
 
     /// `space`'s name: This Mac, or the host's.
     pub(crate) fn space_name(&self, space: &Space) -> String {
-        self.space_host_name(space).unwrap_or_else(|| i18n::t(channel::this_machine!()).to_string())
+        match space.host() {
+            Some(id) => self.host_name(id),
+            None => self.store.sidebar.space_names.get("").cloned().unwrap_or_else(|| i18n::t(channel::this_machine!()).to_string()),
+        }
     }
 
     /// `space`'s host's name; none for This Mac.

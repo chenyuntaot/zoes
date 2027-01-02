@@ -1,5 +1,6 @@
 use crate::desktop::Desktop;
 use crate::desktop::chrome::{RowMenu, empty, state};
+use crate::machines::MachineMark;
 use crate::sidebar::row_menu::{MenuEvent, MenuFrame, menu_button, open_on_right_click};
 use crate::status::{Card, Kind};
 use crate::util::{ago, now_ms};
@@ -19,6 +20,7 @@ pub(crate) fn matching(cards: Vec<Card>, query: &str) -> Vec<Card> {
 pub(crate) struct SessionRow {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) machine: MachineMark,
     pub(crate) provider: String,
     pub(crate) pinned: bool,
     pub(crate) selected: bool,
@@ -85,7 +87,7 @@ impl SessionList {
             cx,
         ));
         let row = if r.pinned {
-            ui::pinned_row(("card", i), r.selected, when, r.title.clone(), r.notice.clone(), r.branch.clone(), Some(r.pill), f.diff)
+            ui::pinned_row(("card", i), r.selected, when, r.title.clone(), Some(r.machine.label()), r.notice.clone(), r.branch.clone(), Some(r.pill), f.diff)
         } else {
             ui::session_row(
                 ("card", i),
@@ -93,6 +95,7 @@ impl SessionList {
                 ui::agent_label(&r.provider, r.label.clone()),
                 when,
                 r.title.clone(),
+                Some(r.machine.label()),
                 r.notice.clone(),
                 r.branch.clone(),
                 Some(r.pill),
@@ -167,6 +170,7 @@ impl Desktop {
                     pinned: c.pinned,
                     provider: c.provider,
                     title: c.title,
+                    machine: self.machine_mark(&c.cwd),
                     id: c.id,
                 }
             })

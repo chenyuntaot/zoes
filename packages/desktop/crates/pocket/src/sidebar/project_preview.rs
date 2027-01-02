@@ -67,7 +67,7 @@ impl Sidebar {
             .map(|(ix, f)| {
                 let worktree = f.kind == Kind::Worktree;
                 let glyph = if worktree { WORKTREE_ICON } else { LOCAL_ICON };
-                let mark = Self::tree_mark(f).unwrap_or_else(|| icon(glyph, 14., TEXT_3).into_any_element());
+                let mark = Self::tree_mark(f, false).unwrap_or_else(|| icon(glyph, 14., TEXT_3).into_any_element());
                 let tree = (f.kind != Kind::Own).then(|| f.key.clone());
                 ui::menu_pick(("aside-preview-session", ix), mark, &f.label, f.selected)
                     .on_click(pick(SidebarEvent::SelectTree { project: f.project.clone(), tree }))

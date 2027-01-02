@@ -8,8 +8,8 @@ use super::{HostsAct, Settings, SettingsEvent, row};
 use crate::desktop::chrome::Confirm;
 use crate::fleet::needs_update;
 use crate::handoff::THIS_MAC;
+use crate::machines::chosen_glyph;
 use crate::spaces::Space;
-use crate::util::LOCAL_ICON;
 use agents::direct::Via;
 use agents::hosts::{Failure, Link};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -129,21 +129,25 @@ pub(crate) fn link_color(link: Option<&Link>) -> Token {
     }
 }
 
-/// The glyph a machine's row leads with: a monitor for Windows, a mini for a Mac, a laptop for a laptop's space, else
-/// a server.
-pub(super) fn kind_icon(space_glyph: &str, windows: bool, os: Option<&str>) -> &'static str {
-    match () {
-        _ if windows || os == Some("windows") => "machine-monitor",
-        _ if os == Some("darwin") => "machine-mini",
-        _ if space_glyph == LOCAL_ICON => "machine-laptop",
-        _ => "machine-server",
-    }
-}
-
 /// One row of the list past This Mac: the row, what opens under it, and whether that's a form on the row's own ground.
 pub(super) type Other = (Stateful<Div>, Vec<AnyElement>, bool);
 
 impl Settings {
+    pub(super) fn ssh_default_glyph(&self, host: &Host) -> &'static str {
+        let os = self.monitor.watch.reach.get(&host.id).map(|r| r.os.as_str());
+        if host.windows || os == Some("windows") {
+            "machine-monitor"
+        } else if os == Some("darwin") {
+            "machine-mini"
+        } else {
+            "server"
+        }
+    }
+
+    pub(super) fn ssh_machine_glyph(&self, host: &Host) -> &'static str {
+        chosen_glyph(&host.id, &self.store.sidebar.space_icons).unwrap_or_else(|| self.ssh_default_glyph(host))
+    }
+
     /// A row whose click shows its machine's readings under the table.
     fn pickable(&self, id: &str, row: Div, form: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let picked = !self.side.hosts.read_only && self.monitor.watch.selected == id;
@@ -162,17 +166,20 @@ impl Settings {
     pub(super) fn machines_table(&mut self, cx: &mut Context<Self>) -> Div {
         let connected = !self.side.link_down;
         let here_line = self.reading_line(THIS_MAC, connected).filter(|_| connected);
+        let prefs = &self.store.sidebar;
+        let name = self.local_machine_name().to_string();
         let here = Line {
             who: Who {
                 id: "machine-here".into(),
-                icon: "machine-laptop",
-                name: t(channel::this_machine!()).into(),
+                icon: chosen_glyph("", &prefs.space_icons).unwrap_or(crate::util::LOCAL_ICON),
+                tint: prefs.space_colours.get("").copied(),
+                name: name.clone(),
                 glyph: if connected { Glyph::Done } else { Glyph::Needs },
                 line: here_line.unwrap_or_else(|| service_line(connected, self.host.status.as_ref())),
             },
             meters: self.row_meters(THIS_MAC, connected),
             access: vec![chip("Here"), on_your_network()],
-            actions: None,
+            actions: Some(more(0, String::new(), &name, vec![Self::appearance_item(String::new())], self, cx)),
         };
         let here = self.pickable(THIS_MAC, grid_row(here), false, cx);
         if self.side.hosts.read_only {
@@ -187,6 +194,7 @@ impl Settings {
                     let who = Who {
                         id: SharedString::from(format!("machine-saved-{i}")),
                         icon: "machine-server",
+                        tint: None,
                         name: name.clone(),
                         glyph: Glyph::Needs,
                         line: t(UPDATE_SERVICE).into(),
@@ -197,9 +205,9 @@ impl Settings {
             return panel(vec![block(here, Vec::new(), false, false)], blocks(saved, true));
         }
         let query = self.projects.hosts_filter.read(cx).value().to_string();
-        let filtering = self.side.hosts.rows.len() + 1 > FILTER_ABOVE;
+        let filtering = self.side.hosts.rows.len() + self.side.cloud_hosts.iter().filter(|r| r.via == Via::Direct).count() + 1 > FILTER_ABOVE;
         let query = if filtering { query } else { String::new() };
-        let show_here = filter_matches(&query, &[channel::this_machine!()]);
+        let show_here = filter_matches(&query, &[name.as_str(), t(channel::this_machine!())]);
         let mut others: Vec<Other> = Vec::new();
         for i in 0..self.side.hosts.rows.len() {
             let r = &self.side.hosts.rows[i];
@@ -210,7 +218,7 @@ impl Settings {
         let cloud: Vec<usize> = (0..self.side.cloud_hosts.len())
             .filter(|&n| {
                 let r = &self.side.cloud_hosts[n];
-                r.via == Via::Direct && filter_matches(&query, &[r.machine.name.as_str()])
+                r.via == Via::Direct && filter_matches(&query, &[self.cloud_machine_name(&r.machine.host_id, &r.machine.name)])
             })
             .collect();
         others.extend(cloud.into_iter().map(|n| self.cloud_row(n, cx)));
@@ -222,9 +230,9 @@ impl Settings {
 
     /// An SSH host's row and what opens under it: its password form, or its install's progress.
     fn host_line_row(&mut self, i: usize, cx: &mut Context<Self>) -> Other {
-        let HostRow { host: h, link, shown, glyph: space_glyph, install, notice, stuck } = &self.side.hosts.rows[i];
+        let HostRow { host: h, link, shown, tint, install, notice, stuck } = &self.side.hosts.rows[i];
         let (h, link, shown, install, notice) = (h.clone(), link.clone(), shown.clone(), install.clone(), notice.clone());
-        let (space_glyph, stuck) = (*space_glyph, *stuck);
+        let (tint, stuck) = (*tint, *stuck);
         let link = link.as_ref();
         let password_form = self.side.hosts.password.as_ref();
         let typing = password_form.is_some_and(|p| p.host.as_ref() == Some(&h.id));
@@ -241,10 +249,10 @@ impl Settings {
         // Connecting and retrying say what happens next, which beats when it was last seen.
         let trying = matches!(link, Some(Link::Connecting | Link::Waking | Link::Retrying(_)));
         let reading = (!trying).then(|| self.reading_line(&h.id, online)).flatten();
-        let os = self.monitor.watch.reach.get(&h.id).map(|r| r.os.as_str());
         let who = Who {
             id: SharedString::from(format!("machine-{}", h.id)),
-            icon: kind_icon(space_glyph, h.windows, os),
+            icon: self.ssh_machine_glyph(&h),
+            tint,
             name: shown.clone(),
             glyph: if notice.is_some() { Glyph::Working } else { link_glyph(link) },
             line: notice.clone().or(reading).unwrap_or_else(|| host_line(&h, &shown, link)),
@@ -268,6 +276,7 @@ impl Settings {
         let available = actions(facts);
         let primary = available.iter().copied().find(|a| *a != HostAction::Reconnect).unwrap_or(HostAction::Install);
         let mut items: Vec<Item> = [primary, HostAction::Reconnect].into_iter().map(|a| self.action_item(a, target).enabled(available.contains(&a))).collect();
+        items.push(Self::appearance_item(h.id.clone()));
         // A change reconnects the host, which would cut an install under way.
         let id = h.id.clone();
         items.push(Item::new("Edit", move |_, cx| cx.emit(SettingsEvent::Hosts(HostsAct::OpenEdit(id.clone())))).enabled(!facts.installing));

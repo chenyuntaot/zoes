@@ -43,6 +43,7 @@ impl Desktop {
                     when: groups::when(c.at, now),
                     provider: c.provider,
                     title: c.title,
+                    cwd: c.cwd,
                     id: c.id,
                 }
             })
@@ -180,6 +181,7 @@ impl Desktop {
             .cursor_pointer()
             .map(|d| if r.selected { d.bg(FILL_2) } else { d.hover(|s| s.bg(FILL_1)) })
             .child(line1)
+            .child(self.machine_mark(&r.cwd).label().pl(px(23.)))
             .child(line2)
             .children(pop)
             .on_mouse_down(

@@ -40,6 +40,7 @@ impl Group {
 pub(crate) struct Row {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) cwd: String,
     pub(crate) provider: String,
     /// Its agent's name, which search reads beside the title and branch.
     pub(crate) agent: String,
@@ -115,6 +116,7 @@ mod tests {
     fn row(id: &str, status: Status) -> Row {
         Row {
             id: id.into(),
+            cwd: String::new(),
             title: format!("Fix {id}"),
             provider: "claude".into(),
             agent: "Claude Code".into(),

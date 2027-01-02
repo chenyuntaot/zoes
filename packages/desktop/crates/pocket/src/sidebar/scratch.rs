@@ -49,14 +49,17 @@ impl Desktop {
                             was: row_was(&self.renames, p, &title),
                             folder: short_folder(&tilde(p)),
                             title,
+                            machine: self.session_machine(&cards),
                         }
                     } else {
                         let name = self.place_name(p);
+                        let cards = self.cards(p, cx);
                         ScratchRow::Folder {
                             ix,
                             path: p.clone(),
                             selected,
-                            state: rolled_state(&self.cards(p, cx)),
+                            state: rolled_state(&cards),
+                            machine: self.session_machine(&cards),
                             was: row_was(&self.renames, p, &name),
                             renames: self.agents.names_offered(),
                             name,

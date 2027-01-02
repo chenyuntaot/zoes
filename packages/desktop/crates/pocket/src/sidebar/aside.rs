@@ -10,6 +10,7 @@ use super::{Kind, Sidebar, done_name, row_name, with_sub, with_under};
 use crate::desktop::chrome::{Column, RailToggle, RowMenu, drag_area, id, seam_grip};
 use crate::desktop::chrome::{HEADER, TOGGLE};
 use crate::inbox::{Inbox, hung};
+use crate::machines::MachineMark;
 use crate::sidebar::rail::inbox_button;
 use crate::sidebar::rail::slot;
 use crate::star::Star;
@@ -47,14 +48,6 @@ pub(crate) struct ProjectFrame {
     pub(crate) quiet: Option<QuietRows>,
 }
 
-#[derive(PartialEq)]
-pub(crate) struct MachineMark {
-    pub(crate) glyph: &'static str,
-    pub(crate) tint: Option<u32>,
-    pub(crate) name: String,
-    pub(crate) offline: bool,
-}
-
 #[derive(Debug, PartialEq)]
 enum Lead {
     Status,
@@ -63,10 +56,10 @@ enum Lead {
     Glyph,
 }
 
-fn lead(status: bool, machine: bool, pr: bool) -> Lead {
+fn lead(status: bool, machine: bool, pr: bool, shows_machine_label: bool) -> Lead {
     if status {
         Lead::Status
-    } else if machine {
+    } else if machine && !shows_machine_label {
         Lead::Machine
     } else if pr {
         Lead::Pr
@@ -105,6 +98,7 @@ pub(crate) struct TreeFrame {
     pub(crate) mark: RowMark,
     pub(crate) pr: Option<(&'static str, Token)>,
     pub(crate) under: Option<Under>,
+    pub(crate) session_machine: Option<MachineMark>,
     pub(crate) diff: Option<(usize, usize)>,
     /// How long ago its sessions last moved, as "5m". In the frame as text, so the row redraws when it changes.
     pub(crate) age: Option<String>,
@@ -193,8 +187,25 @@ pub(crate) enum Body {
 
 #[derive(PartialEq)]
 pub(crate) enum ScratchRow {
-    Loose { path: String, title: String, folder: String, selected: bool, state: Option<ui::State>, was: Option<(String, Instant)> },
-    Folder { ix: usize, path: String, name: String, selected: bool, state: Option<ui::State>, was: Option<(String, Instant)>, renames: bool },
+    Loose {
+        path: String,
+        title: String,
+        folder: String,
+        selected: bool,
+        state: Option<ui::State>,
+        was: Option<(String, Instant)>,
+        machine: Option<MachineMark>,
+    },
+    Folder {
+        ix: usize,
+        path: String,
+        name: String,
+        selected: bool,
+        state: Option<ui::State>,
+        was: Option<(String, Instant)>,
+        renames: bool,
+        machine: Option<MachineMark>,
+    },
 }
 
 #[derive(PartialEq)]
@@ -377,14 +388,14 @@ impl Sidebar {
         }
     }
 
-    pub(super) fn tree_mark(f: &TreeFrame) -> Option<AnyElement> {
+    pub(super) fn tree_mark(f: &TreeFrame, shows_machine_label: bool) -> Option<AnyElement> {
         let key = f.key.as_str();
         let status = match f.mark {
             RowMark::Failed => ui::indicator(id(format!("aside-failed:{key}")), Some(ui::State::Failed)),
             RowMark::Setting => Some(dot_spinner(id(format!("aside-setup:{key}")), 11., TEXT_4).into_any_element()),
             RowMark::Status => ui::indicator(id(format!("aside-spin:{key}")), f.state),
         };
-        match lead(status.is_some(), f.machine.is_some(), f.pr.is_some()) {
+        match lead(status.is_some(), f.machine.is_some(), f.pr.is_some(), shows_machine_label) {
             Lead::Status => status,
             Lead::Machine => f.machine.as_ref().map(|m| icon(m.glyph, 13., m.tint.map_or(TEXT_3.into(), |c| Hsla::from(rgb(c)))).into_any_element()),
             Lead::Pr => f.pr.map(|(name, color)| icon(name, 13., color).into_any_element()),
@@ -401,7 +412,7 @@ impl Sidebar {
             RowMenu::Local { project: f.project.clone(), local: f.key.clone() }
         };
         let key = f.key.as_str();
-        let mark = Self::tree_mark(f);
+        let mark = Self::tree_mark(f, f.session_machine.is_some());
         let label = with_sub(self.name(f, rf, cx), f.sub.clone(), self.renaming(key));
         let open = rf.menu.as_ref().is_some_and(|m| m.menu == menu) || self.hover.on(key);
         let button = menu_button(key, menu.clone(), rf.menu.as_ref(), f.renames, Self::send, cx);
@@ -424,11 +435,13 @@ impl Sidebar {
                 .into_any_element()
         });
         let trail = |mark: Option<AnyElement>| (worktree || f.menus || mark.is_some()).then(|| ui::row_trail(mark, vec![button], open));
-        let (label, trail) = match f.under.clone() {
-            Some(under) => (with_under(label, under, trail(age), diff), None),
-            None => (label, trail(beside(diff, age))),
+        let (label, trail) = if f.under.is_some() || f.session_machine.is_some() {
+            let (title, details) = if f.under.is_some() { (age, diff) } else { (beside(diff, age), None) };
+            (with_under(label, f.under.clone(), f.session_machine.as_ref(), trail(title), details), None)
+        } else {
+            (label, trail(beside(diff, age)))
         };
-        let glyph = if worktree { WORKTREE_ICON } else { LOCAL_ICON };
+        let glyph = f.session_machine.is_none().then_some(if worktree { WORKTREE_ICON } else { LOCAL_ICON });
         let (target, path, renames, kind) = (f.project.clone(), f.key.clone(), f.renames, f.kind);
         let row = ui::worktree_row(id(format!("aside-tree:{key}")), glyph, label, f.selected, mark)
             .h(px(f.height()))
@@ -727,15 +740,27 @@ impl Sidebar {
             .rounded(px(6.))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::NewScratch)));
         let head = section_head().pl(px(6.)).child(toggle).child(new);
-        let height = fold::stacked((0..s.count).map(|_| ui::SIDEBAR_ROW_H), 1.).min(ui::SIDEBAR_ROW_H * MAX_ROWS);
+        let height = fold::stacked(
+            s.rows.iter().map(|row| match row {
+                ScratchRow::Loose { machine, .. } | ScratchRow::Folder { machine, .. } => {
+                    if machine.is_some() {
+                        ui::SIDEBAR_TWO_LINE_ROW_H
+                    } else {
+                        ui::SIDEBAR_ROW_H
+                    }
+                }
+            }),
+            1.,
+        )
+        .min(ui::SIDEBAR_ROW_H * MAX_ROWS);
         let (mut folders, mut loose) = (Vec::new(), Vec::new());
         for r in &s.rows {
             match r {
-                ScratchRow::Loose { path, title, folder, selected, state, was } => {
-                    loose.push(self.loose_row(path, title, folder, *selected, *state, was.as_ref(), rf, cx).into_any_element());
+                ScratchRow::Loose { path, title, folder, selected, state, was, machine } => {
+                    loose.push(self.loose_row(path, title, folder, *selected, *state, was.as_ref(), machine.as_ref(), rf, cx).into_any_element());
                 }
-                ScratchRow::Folder { ix, path, name, selected, state, was, renames } => {
-                    let row = self.scratch_row(path, name, *selected, *state, was.as_ref(), *renames, rf, cx);
+                ScratchRow::Folder { ix, path, name, selected, state, was, renames, machine } => {
+                    let row = self.scratch_row(path, name, *selected, *state, was.as_ref(), *renames, machine.as_ref(), rf, cx);
                     if rf.by_recency {
                         // By recency folders and loose threads mix, and none is put in place by hand.
                         loose.push(Self::pointed(row, path, false, cx).into_any_element());
@@ -773,14 +798,20 @@ impl Sidebar {
         selected: bool,
         state: Option<ui::State>,
         was: Option<&(String, Instant)>,
+        machine: Option<&MachineMark>,
         rf: &AsideFrame,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let mark = ui::indicator(id(format!("aside-spin:{path}")), state);
         let label = with_sub(done_name(row_name(was, path, title.to_string(), state, selected, rf.reduce_motion), state), Some(folder.to_string()), false);
+        let label = match machine {
+            Some(machine) => with_under(label, None, Some(machine), None, None),
+            None => label,
+        };
         let key = path.to_string();
-        ui::worktree_row(id(format!("aside-tree:{path}")), "terminal", label, selected, mark)
+        ui::worktree_row(id(format!("aside-tree:{path}")), Some("terminal"), label, selected, mark)
             .pl(px(6.))
+            .when(machine.is_some(), |d| d.h(px(ui::SIDEBAR_TWO_LINE_ROW_H)))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::SelectTree { project: key.clone(), tree: None })))
     }
 
@@ -793,6 +824,7 @@ impl Sidebar {
         state: Option<ui::State>,
         was: Option<&(String, Instant)>,
         renames: bool,
+        machine: Option<&MachineMark>,
         rf: &AsideFrame,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -804,9 +836,14 @@ impl Sidebar {
         let menu = RowMenu::Scratch(path.to_string());
         let open = rf.menu.as_ref().is_some_and(|m| m.menu == menu) || self.hover.on_project(path);
         let trail = ui::row_trail(None, vec![menu_button(path, menu.clone(), rf.menu.as_ref(), false, Self::send, cx)], open);
+        let label = match machine {
+            Some(machine) => with_under(label, None, Some(machine), None, None),
+            None => label,
+        };
         let key = path.to_string();
-        ui::worktree_row(id(format!("aside-tree:{path}")), "folder", label, selected, mark)
+        ui::worktree_row(id(format!("aside-tree:{path}")), Some("folder"), label, selected, mark)
             .pl(px(6.))
+            .when(machine.is_some(), |d| d.h(px(ui::SIDEBAR_TWO_LINE_ROW_H)))
             .child(trail)
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 // The rename input sits inside the row; its clicks must not restart or leave it.
@@ -1039,7 +1076,11 @@ pub(super) fn rows_height(rows: &[TreeFrame]) -> f32 {
 
 impl TreeFrame {
     pub(super) fn height(&self) -> f32 {
-        if self.under.is_some() { ui::SIDEBAR_TWO_LINE_ROW_H } else { ui::SIDEBAR_ROW_H }
+        match (self.under.is_some(), self.session_machine.is_some()) {
+            (true, true) => ui::SIDEBAR_TWO_LINE_ROW_H + 15.,
+            (true, false) | (false, true) => ui::SIDEBAR_TWO_LINE_ROW_H,
+            (false, false) => ui::SIDEBAR_ROW_H,
+        }
     }
 }
 
@@ -1095,10 +1136,18 @@ mod tests {
 
     #[test]
     fn a_status_takes_the_leading_slot_on_any_machine_else_an_other_machines_icon_else_the_pr_or_branch() {
-        assert_eq!(lead(true, true, true), Lead::Status);
-        assert_eq!(lead(true, false, false), Lead::Status);
-        assert_eq!(lead(false, true, true), Lead::Machine);
-        assert_eq!(lead(false, false, true), Lead::Pr);
-        assert_eq!(lead(false, false, false), Lead::Glyph);
+        assert_eq!(lead(true, true, true, false), Lead::Status);
+        assert_eq!(lead(true, false, false, false), Lead::Status);
+        assert_eq!(lead(false, true, true, false), Lead::Machine);
+        assert_eq!(lead(false, false, true, false), Lead::Pr);
+        assert_eq!(lead(false, false, false, false), Lead::Glyph);
+    }
+
+    #[test]
+    fn a_machine_label_keeps_status_and_pull_request_marks_and_suppresses_the_leading_machine() {
+        assert_eq!(lead(true, true, true, true), Lead::Status);
+        assert_eq!(lead(false, true, true, true), Lead::Pr);
+        assert_eq!(lead(false, true, false, true), Lead::Glyph);
+        assert_eq!(lead(false, false, false, true), Lead::Glyph);
     }
 }

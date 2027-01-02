@@ -30,6 +30,7 @@ use crate::desktop::project::Placement;
 use crate::git_ui::pull_requests;
 use crate::glide::Glide;
 use crate::inbox::Inbox;
+use crate::machines::MachineMark;
 use crate::modals::host_finder::Opener;
 use crate::region;
 use crate::renames::{self, Renames, Slot};
@@ -46,12 +47,10 @@ use crate::sidebar::row_details::{RowDetails, Under};
 use crate::sidebar::sections::{Kind, Organize, TreeRow};
 use crate::sidebar::sessions::SessionList;
 use crate::sidebar::tree_card::Hover;
-use crate::spaces::space_of;
 use crate::status::{self, Card};
 use crate::util::{ago_long, basename, now_ms};
 use agents::Agents;
-use agents::hosts::Link;
-use aside::{AsideFrame, CardFrame, MachineMark, RowMark, SidebarEvent, Tools, TreeFrame};
+use aside::{AsideFrame, CardFrame, RowMark, SidebarEvent, Tools, TreeFrame};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -580,17 +579,6 @@ impl Desktop {
         }
     }
 
-    fn machine_mark(&self, project: &str) -> MachineMark {
-        let space = space_of(project);
-        let asleep = space.host().is_some_and(|host| self.is_sandbox(host) && self.fleet.hosts.links.get(host) == Some(&Link::Asleep));
-        MachineMark {
-            glyph: if asleep { "moon" } else { self.space_glyph(&space) },
-            tint: self.space_colour(&space),
-            name: self.space_name(&space),
-            offline: self.space_offline(&space),
-        }
-    }
-
     /// The machine a row marks: none for This Mac.
     fn row_machine(&self, project: &str) -> Option<MachineMark> {
         hosts::split(project).0.map(|_| self.machine_mark(project))
@@ -619,7 +607,7 @@ impl Desktop {
             key: key.to_string(),
             was: row_was(&self.renames, key, &label),
             card: hovered.then(|| CardFrame {
-                machine: self.machine_mark(p),
+                machine: self.machine_hover_mark(p),
                 pr: self.prs.get(key).filter(|_| shows_pr).cloned(),
                 when: last_moved(&self.tree_cards(p, key, cx), now_ms()),
                 ticket: crate::board::origin::tree_ticket_line(&self.agents, key),
@@ -635,6 +623,7 @@ impl Desktop {
             mark,
             pr,
             under: None,
+            session_machine: None,
             diff: None,
             age: None,
             lit,
@@ -659,7 +648,14 @@ impl Desktop {
                 let diff = self.repos.get(key).filter(|r| !r.files.is_empty()).map(|r| r.totals);
                 let age = row_age::row_age(&cards, state, crate::util::now_ms());
                 let RowDetails { under, diff, age } = RowDetails::new(self.store.sidebar.details, &row.label, &row.tip, &cards, diff, age);
-                TreeFrame { under, diff, sub, age, ..base(row.label.clone(), state, mark, self.pr_mark(key), self.agents.names_offered(), true, true) }
+                TreeFrame {
+                    under,
+                    session_machine: self.session_machine(&cards),
+                    diff,
+                    sub,
+                    age,
+                    ..base(row.label.clone(), state, mark, self.pr_mark(key), self.agents.names_offered(), true, true)
+                }
             }
             Kind::Own | Kind::Local => {
                 let own = row.kind == Kind::Own;
@@ -673,7 +669,13 @@ impl Desktop {
                 };
                 let age = row_age::row_age(&cards, state, crate::util::now_ms());
                 let RowDetails { under, age, .. } = RowDetails::new(self.store.sidebar.details, &label, &row.tip, &cards, None, age);
-                TreeFrame { under, sub, age, ..base(label, state, RowMark::Status, self.pr_mark(key).filter(|_| own), renames, pins || renames, own) }
+                TreeFrame {
+                    under,
+                    session_machine: self.session_machine(&cards),
+                    sub,
+                    age,
+                    ..base(label, state, RowMark::Status, self.pr_mark(key).filter(|_| own), renames, pins || renames, own)
+                }
             }
         }
     }
@@ -694,21 +696,24 @@ fn with_sub(label: AnyElement, sub: Option<String>, editing: bool) -> AnyElement
     }
 }
 
-fn with_under(label: AnyElement, under: Under, trail: Option<Div>, diff: Option<AnyElement>) -> AnyElement {
+fn with_under(label: AnyElement, under: Option<Under>, machine: Option<&MachineMark>, trail: Option<Div>, diff: Option<AnyElement>) -> AnyElement {
     let title = div().flex().items_center().h(px(22.)).gap(px(6.)).child(div().flex_1().min_w_0().line_height(px(18.)).truncate().child(label)).children(trail);
-    let details = div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .line_height(px(15.))
-        .text_size(px(11.))
-        .font_weight(FontWeight::NORMAL)
-        .text_color(TEXT_3)
-        .children(under.agent.map(|agent| provider_icon(&agent, 11., TEXT_3)))
-        .child(div().flex_1().min_w_0().truncate().child(under.text))
-        .children(diff);
-    div().flex().flex_col().min_w_0().child(title).child(details).into_any_element()
+    let details = (under.is_some() || diff.is_some()).then(|| {
+        let Under { agent, text } = under.unwrap_or_else(|| Under { agent: None, text: String::new() });
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .line_height(px(15.))
+            .text_size(px(11.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(TEXT_3)
+            .children(agent.map(|agent| provider_icon(&agent, 11., TEXT_3)))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .children(diff)
+    });
+    div().flex().flex_col().min_w_0().child(title).children(machine.map(MachineMark::label)).children(details).into_any_element()
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ use crate::desktop::Desktop;
 use crate::desktop::chrome::Screen;
 use crate::modals::new_session::machine::Machine;
 use crate::spaces::{Reach, Space, arranged, order};
+use crate::status::Card;
 use crate::util::LOCAL_ICON;
+use agents::hosts::Link;
 use gpui_kit::*;
 use std::collections::HashMap;
 use theme::*;
@@ -63,17 +65,80 @@ impl MachineFilter {
     }
 }
 
-pub(crate) const HOST_ICONS: [&str; 8] = ["server", "cloud", "globe", "terminal", "code", "bot", "bolt", "star"];
+pub(crate) const MACHINE_ICONS: &[(&str, &str)] = &[
+    ("server", "Server"),
+    (LOCAL_ICON, "Laptop"),
+    ("machine-monitor", "Desktop computer"),
+    ("machine-mini", "Mini PC"),
+    ("hard-drive", "Workstation"),
+    ("cloud", "Cloud"),
+    ("package", "Container"),
+    ("cpu", "Single-board computer"),
+    ("terminal", "Terminal"),
+    ("globe", "Globe"),
+    ("code", "Code"),
+    ("bot", "Robot"),
+    ("bolt", "Lightning"),
+    ("star", "Star icon"),
+];
+
+pub(crate) const MACHINE_COLOURS: &[(u32, &str)] = &[
+    (ACCENT_SWATCHES[1], "Violet"),
+    (0x0ea5e9, "Sky blue"),
+    (ACCENT_SWATCHES[6], "Emerald"),
+    (ACCENT_SWATCHES[4], "Orange"),
+    (ACCENT_SWATCHES[2], "Pink"),
+    (0x6366f1, "Indigo"),
+    (0x0891b2, "Cyan"),
+    (ACCENT_SWATCHES[3], "Red"),
+    (ACCENT_SWATCHES[5], "Amber"),
+    (ACCENT_SWATCHES[0], "Blue"),
+];
 
 pub(crate) fn colour(space: &Space, saved: &HashMap<String, u32>, position: usize) -> Option<u32> {
-    let id = space.host()?;
-    Some(saved.get(id).copied().unwrap_or(ACCENT_SWATCHES[position.saturating_sub(1) % ACCENT_SWATCHES.len()]))
+    saved.get(space.host().unwrap_or_default()).copied().or_else(|| space.host().map(|_| ACCENT_SWATCHES[position.saturating_sub(1) % ACCENT_SWATCHES.len()]))
 }
 
-pub(crate) fn glyph(space: &Space, saved: &HashMap<String, String>, sandbox: bool) -> &'static str {
-    let Some(id) = space.host() else { return LOCAL_ICON };
-    let fallback = if sandbox { "cloud" } else { HOST_ICONS[0] };
-    saved.get(id).and_then(|s| HOST_ICONS.into_iter().find(|i| i == s)).unwrap_or(fallback)
+pub(crate) fn chosen_glyph(id: &str, saved: &HashMap<String, String>) -> Option<&'static str> {
+    let glyph = saved.get(id)?;
+    MACHINE_ICONS.iter().find(|(name, _)| *name == glyph.as_str()).map(|(name, _)| *name)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MachineMark {
+    pub(crate) glyph: &'static str,
+    pub(crate) tint: Option<u32>,
+    pub(crate) name: String,
+    pub(crate) offline: bool,
+}
+
+impl MachineMark {
+    pub(crate) fn label(&self) -> Div {
+        let text = tint_text(self.tint);
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(4.))
+            .text_size(px(ui::SIDEBAR_META_TEXT))
+            .line_height(px(15.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(text)
+            .child(div().flex_none().flex().child(icon(self.glyph, 11., text)))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+    }
+}
+
+/// Keep the chosen hue legible on both light and dark sidebar backgrounds.
+pub(crate) fn tint_text(tint: Option<u32>) -> Hsla {
+    tint.map_or_else(
+        || TEXT_2.into(),
+        |rgb_value| {
+            let mut color = Hsla::from(rgb(rgb_value));
+            color.l = if is_dark() { color.l.max(0.68) } else { color.l.min(0.38) };
+            color
+        },
+    )
 }
 
 pub(crate) fn tile(glyph: &str, tint: Option<u32>, size: f32) -> Div {
@@ -178,10 +243,34 @@ impl Desktop {
     }
 
     pub(crate) fn space_glyph(&self, space: &Space) -> &'static str {
-        if space.host().is_some_and(|id| self.fleet.cloud.plan.direct(id).is_some()) {
-            return "cloud";
+        chosen_glyph(space.host().unwrap_or_default(), &self.store.sidebar.space_icons).unwrap_or_else(|| self.default_space_glyph(space))
+    }
+
+    pub(crate) fn default_space_glyph(&self, space: &Space) -> &'static str {
+        match space.host() {
+            None => LOCAL_ICON,
+            Some(id) if self.fleet.cloud.plan.direct(id).is_some() || self.is_sandbox(id) => "cloud",
+            Some(id) if self.fleet.hosts.list.iter().any(|host| host.id == id && host.windows) => "machine-monitor",
+            Some(_) => "server",
         }
-        glyph(space, &self.store.sidebar.space_icons, space.host().is_some_and(|h| self.is_sandbox(h)))
+    }
+
+    pub(crate) fn machine_mark(&self, project: &str) -> MachineMark {
+        let space = Space::on(hosts::host_of(project));
+        MachineMark { glyph: self.space_glyph(&space), tint: self.space_colour(&space), name: self.space_name(&space), offline: self.space_offline(&space) }
+    }
+
+    /// A row can group several sessions. Show a machine only when all run on it.
+    pub(crate) fn session_machine(&self, cards: &[Card]) -> Option<MachineMark> {
+        common_session_machine(cards.iter().map(|c| c.cwd.as_str())).map(|cwd| self.machine_mark(cwd))
+    }
+
+    pub(crate) fn machine_hover_mark(&self, project: &str) -> MachineMark {
+        let mut mark = self.machine_mark(project);
+        if hosts::host_of(project).is_some_and(|host| self.is_sandbox(host) && self.fleet.hosts.links.get(host) == Some(&Link::Asleep)) {
+            mark.glyph = "moon";
+        }
+        mark
     }
 
     pub(crate) fn add_host_from_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,6 +328,12 @@ impl Desktop {
     }
 }
 
+fn common_session_machine<'a>(mut paths: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let first = paths.next()?;
+    let host = hosts::host_of(first);
+    paths.all(|path| hosts::host_of(path) == host).then_some(first)
+}
+
 fn session_chat(preferred: bool, direct: bool) -> bool {
     preferred || direct
 }
@@ -249,13 +344,44 @@ fn attachment_error(name: &str, direct: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOST_ICONS, MachineFilter, attachment_error, colour, glyph, session_chat};
+    use super::{MACHINE_COLOURS, MACHINE_ICONS, MachineFilter, attachment_error, chosen_glyph, colour, common_session_machine, session_chat};
     use crate::spaces::{Space, order};
     use std::collections::HashMap;
     use theme::*;
 
     fn host(id: &str) -> Space {
         Space::Host(id.into())
+    }
+
+    #[test]
+    fn a_row_does_not_assign_a_shared_project_to_the_wrong_machine() {
+        let local = "/code/app";
+        let remote = "//build/code/app";
+        assert_eq!(common_session_machine([local].into_iter()), Some(local));
+        assert_eq!(common_session_machine([remote, "//build/code/app-fix"].into_iter()), Some(remote));
+        assert_eq!(common_session_machine([local, remote].into_iter()), None);
+        assert_eq!(common_session_machine([].into_iter()), None);
+    }
+
+    #[test]
+    fn machine_appearance_options_have_chinese_and_korean_labels() {
+        let fields = [
+            "Customize machine",
+            "Customize machine…",
+            "Display name",
+            "Machine icon",
+            "Machine color",
+            "Custom color",
+            "Automatic",
+            "Default",
+            "Leave the name blank to use the default.",
+        ];
+        let labels = fields.into_iter().chain(MACHINE_ICONS.iter().map(|&(_, label)| label)).chain(MACHINE_COLOURS.iter().map(|&(_, label)| label));
+        for label in labels {
+            for locale in [i18n::Locale::ChineseSimplified, i18n::Locale::Korean] {
+                assert_ne!(i18n::translate(locale, label), label, "{locale:?}: {label}");
+            }
+        }
     }
 
     #[test]
@@ -307,21 +433,21 @@ mod tests {
     }
 
     #[test]
-    fn a_host_takes_its_saved_colour_else_the_palettes_by_position_and_this_mac_has_none() {
+    fn machines_take_their_saved_colours_and_hosts_default_to_the_palette_by_position() {
         let saved: HashMap<String, u32> = [("build".to_string(), 0x123456)].into();
         assert_eq!(colour(&host("build"), &saved, 2), Some(0x123456));
         assert_eq!(colour(&host("devbox"), &saved, 1), Some(ACCENT_SWATCHES[0]));
         assert_eq!(colour(&host("tenth"), &saved, ACCENT_SWATCHES.len() + 1), Some(ACCENT_SWATCHES[0]));
         assert_eq!(colour(&Space::Local, &saved, 0), None);
+        assert_eq!(colour(&Space::Local, &[(String::new(), 0x234567)].into(), 0), Some(0x234567));
     }
 
     #[test]
-    fn a_host_takes_its_saved_icon_else_the_server_or_a_cloud_for_a_sandbox_and_this_mac_keeps_its_own() {
-        let saved: HashMap<String, String> = [("build".to_string(), "cloud".to_string()), ("old".to_string(), "rocket".to_string())].into();
-        assert_eq!(glyph(&host("build"), &saved, false), "cloud");
-        assert_eq!(glyph(&host("devbox"), &saved, false), HOST_ICONS[0]);
-        assert_eq!(glyph(&host("old"), &saved, false), HOST_ICONS[0]);
-        assert_eq!(glyph(&host("box"), &saved, true), "cloud");
-        assert_eq!(glyph(&Space::Local, &saved, false), crate::util::LOCAL_ICON);
+    fn a_machine_uses_its_saved_icon_when_it_is_available() {
+        let saved = [(String::new(), "laptop".to_string()), ("build".to_string(), "cloud".to_string()), ("old".to_string(), "rocket".to_string())].into();
+        assert_eq!(chosen_glyph("", &saved), Some("laptop"));
+        assert_eq!(chosen_glyph("build", &saved), Some("cloud"));
+        assert_eq!(chosen_glyph("devbox", &saved), None);
+        assert_eq!(chosen_glyph("old", &saved), None);
     }
 }

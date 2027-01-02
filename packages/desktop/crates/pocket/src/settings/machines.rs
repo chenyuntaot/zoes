@@ -1,10 +1,12 @@
 //! Settings › Machines: the bar's count, and the table that `ssh_hosts` and `cloud_machines` fill with this Mac and
 //! the machines it reaches, each on its own network or over SSH.
 
+mod appearance;
 pub(crate) mod dialog;
 mod onboard;
 mod sheet;
 
+pub(super) use appearance::Appearance;
 pub(crate) use sheet::SHEET_DROP;
 
 use super::{Settings, SettingsEvent, dropdown};
@@ -132,6 +134,7 @@ pub(super) fn glyph(id: impl Into<ElementId>, g: Glyph, size: f32) -> AnyElement
 pub(super) struct Who {
     pub id: SharedString,
     pub icon: &'static str,
+    pub tint: Option<u32>,
     pub name: String,
     pub glyph: Glyph,
     pub line: String,
@@ -166,7 +169,7 @@ fn who(w: Who) -> Div {
         .flex()
         .items_center()
         .gap(px(12.))
-        .child(div().w(px(16.)).flex_none().flex().justify_center().child(icon(w.icon, 16., TEXT_2)))
+        .child(div().w(px(16.)).flex_none().flex().justify_center().child(icon(w.icon, 16., crate::machines::tint_text(w.tint))))
         .child(text)
 }
 
@@ -450,6 +453,10 @@ pub(super) fn small(id: impl Into<ElementId>, v: ui::Variant, label: impl IntoEl
 }
 
 impl Settings {
+    pub(super) fn local_machine_name(&self) -> &str {
+        self.store.sidebar.space_names.get("").map_or_else(|| t(channel::this_machine!()), String::as_str)
+    }
+
     /// Whether `state`'s field has the keyboard.
     pub(super) fn has_focus(&self, state: &Entity<InputState>, cx: &App) -> bool {
         self.focused.as_ref() == Some(&state.read(cx).focus_handle(cx))
@@ -490,7 +497,14 @@ impl Settings {
         let selected = &self.monitor.watch.selected;
         let machine = if selected == crate::handoff::THIS_MAC { "" } else { selected.as_str() };
         let policy = self.side.machine_policies.get(machine)?;
-        let name = if machine.is_empty() { t("This Mac") } else { self.side.hosts.rows.iter().find(|h| h.host.id == machine).map(|h| h.host.name.as_str())? };
+        let (name, mark) = if machine.is_empty() {
+            let mark = crate::machines::chosen_glyph("", &self.store.sidebar.space_icons).unwrap_or(crate::util::LOCAL_ICON);
+            (self.local_machine_name(), mark)
+        } else {
+            let row = self.side.hosts.rows.iter().find(|h| h.host.id == machine)?;
+            (row.shown.as_str(), self.ssh_machine_glyph(&row.host))
+        };
+        let tint = crate::machines::tint_text(self.store.sidebar.space_colours.get(machine).copied());
         let values = ["ask", "run", "nothing"];
         let choice = values.iter().position(|v| *v == policy.agents_from_others).unwrap_or(0);
         let hint = match policy.agents_from_others.as_str() {
@@ -577,7 +591,7 @@ impl Settings {
                     let source = machine.to_string();
                     let target = host.host.id.clone();
                     let on = links.iter().any(|link| link.source_id == source && link.target_id == target && link.enabled);
-                    let label = tf("{} can run tasks on {}", &[name, &host.host.name]);
+                    let label = tf("{} can run tasks on {}", &[name, &host.shown]);
                     let control = div()
                         .id(SharedString::from(format!("machine-link-{target}")))
                         .role(Role::Switch)
@@ -607,7 +621,7 @@ impl Settings {
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(TEXT)
-                        .child(icon(if machine.is_empty() { "laptop" } else { "server" }, 16., TEXT_2))
+                        .child(icon(mark, 16., tint))
                         .child(name.to_string()),
                 )
                 .child(
@@ -629,6 +643,9 @@ impl Settings {
 
     /// The sheet open over the page, `at` (top, left) in the window: adding a machine or changing how one is reached.
     pub(super) fn machine_sheet(&self, at: (f32, f32), cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(draft) = &self.machine_appearance {
+            return Some(self.appearance_sheet(draft, at, cx));
+        }
         let hosts = &self.side.hosts;
         if let Some(edit) = hosts.edit.as_ref().filter(|e| e.host.is_some()) {
             return self.edit_sheet(edit, at, cx);

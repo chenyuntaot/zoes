@@ -71,13 +71,13 @@ pub struct Sidebar {
     /// The one machine the sidebar lists, by host id with "" for This Mac; `None` lists all of them.
     #[serde(deserialize_with = "crate::lenient")]
     pub machine: Option<String>,
-    /// Each host's chosen colour (RGB), by host id.
+    /// Chosen machine colours (RGB), by host id. The empty id is this machine.
     #[serde(deserialize_with = "crate::lenient")]
     pub space_colours: HashMap<String, u32>,
-    /// Each host's name as the user renamed it, by host id; shown on this Mac only.
+    /// Machine display names, by host id with an empty id for this machine. Local to this desktop.
     #[serde(deserialize_with = "crate::lenient")]
     pub space_names: HashMap<String, String>,
-    /// Each host's chosen icon, by host id.
+    /// Chosen machine icons, by host id with an empty id for this machine.
     #[serde(deserialize_with = "crate::lenient")]
     pub space_icons: HashMap<String, String>,
 }

@@ -863,6 +863,7 @@ pub fn session_row(
     lead: impl IntoElement,
     when: impl IntoElement,
     title: String,
+    subtitle: Option<Div>,
     notice: Option<Notice>,
     branch: Option<String>,
     state: Option<State>,
@@ -872,6 +873,7 @@ pub fn session_row(
     session_card(id.clone(), selected, state)
         .child(session_line().child(div().flex_1().min_w_0().flex().child(lead)).child(session_when(when)))
         .child(session_title(title))
+        .children(subtitle)
         .children(session_notice(notice))
         .child(session_foot(id, branch, state, stats))
 }
@@ -883,6 +885,7 @@ pub fn pinned_row(
     selected: bool,
     when: impl IntoElement,
     title: String,
+    subtitle: Option<Div>,
     notice: Option<Notice>,
     branch: Option<String>,
     state: Option<State>,
@@ -899,6 +902,7 @@ pub fn pinned_row(
                 .child(session_title(title).flex_1().min_w_0())
                 .child(session_when(when).text_size(px(12.)).text_color(TEXT_2)),
         )
+        .children(subtitle)
         .children(session_notice(notice))
         .child(session_foot(id, branch, state, stats))
 }
@@ -1537,13 +1541,13 @@ pub fn mark_slot(glyph: impl IntoElement) -> Div {
     div().w(px(ROW_MARK_SIZE)).flex().flex_none().justify_center().child(glyph)
 }
 
-/// Nested under its project: the glyph sits right of the project's mark. A status `mark` takes the glyph's place.
-pub fn worktree_row(id: impl Into<ElementId>, icon_name: &str, label: impl IntoElement, selected: bool, mark: Option<AnyElement>) -> Stateful<Div> {
-    let glyph = mark.unwrap_or_else(|| icon(icon_name, 13., if selected { TEXT_2 } else { TEXT_4 }).into_any_element());
+/// Nested under its project. A status mark takes the glyph's place. A row with neither has no mark slot.
+pub fn worktree_row(id: impl Into<ElementId>, icon_name: Option<&str>, label: impl IntoElement, selected: bool, mark: Option<AnyElement>) -> Stateful<Div> {
+    let glyph = mark.or_else(|| icon_name.map(|name| icon(name, 13., if selected { TEXT_2 } else { TEXT_4 }).into_any_element()));
     sidebar_row(id, selected)
         .pl(px(16.))
         .text_color(if selected { TEXT } else { TEXT_BODY })
-        .child(mark_slot(glyph))
+        .children(glyph.map(mark_slot))
         // A two-line label holds the row's trail, whose button hangs out; the clip must reach past it.
         .child(div().flex_1().min_w_0().mr(px(-ROW_BUTTON_HANG)).pr(px(ROW_BUTTON_HANG)).truncate().child(label))
 }

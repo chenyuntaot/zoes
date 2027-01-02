@@ -169,6 +169,7 @@ impl Render for Storybook {
                         "2m",
                         "Fix stale terminal reveal".into(),
                         None,
+                        None,
                         Some("fix/restore-handoff".into()),
                         Some(State::NeedsYou),
                         true,
@@ -179,6 +180,7 @@ impl Render for Storybook {
                         ui::provider_label("claude", false),
                         "now",
                         "Split restore hook into two files".into(),
+                        None,
                         None,
                         Some("refactor/restore-hook".into()),
                         Some(State::Working),
@@ -191,6 +193,7 @@ impl Render for Storybook {
                         "3h",
                         "Upgrade to RN 0.81".into(),
                         None,
+                        None,
                         Some("chore/rn-081".into()),
                         Some(State::Failed),
                         true,
@@ -201,6 +204,7 @@ impl Render for Storybook {
                         ui::provider_label("codex", true),
                         "6m",
                         "Migrate legacy hooks".into(),
+                        None,
                         None,
                         Some("chore/migrate-hooks".into()),
                         Some(State::Idle(28, 11)),
@@ -266,13 +270,15 @@ impl Render for Storybook {
                 "Worktrees",
                 "Nested under the selected project",
                 list()
-                    .child(ui::worktree_row("w1", "worktree", "fix-login", true, None))
-                    .child(ui::worktree_row("w2", "worktree", "brave-otter", false, ui::indicator("w2-spin", Some(State::NeedsYou))).child(ui::row_trail(
-                        None,
-                        vec![ui::icon_button_sized("w2-more", "more", 22., TEXT_3).rounded(px(6.)).into_any_element()],
-                        false,
-                    )))
-                    .child(ui::worktree_row("w3", "worktree", "add-dark-mode", false, ui::indicator("w3-spin", Some(State::Working)))),
+                    .child(ui::worktree_row("w1", Some("worktree"), "fix-login", true, None))
+                    .child(
+                        ui::worktree_row("w2", Some("worktree"), "brave-otter", false, ui::indicator("w2-spin", Some(State::NeedsYou))).child(ui::row_trail(
+                            None,
+                            vec![ui::icon_button_sized("w2-more", "more", 22., TEXT_3).rounded(px(6.)).into_any_element()],
+                            false,
+                        )),
+                    )
+                    .child(ui::worktree_row("w3", Some("worktree"), "add-dark-mode", false, ui::indicator("w3-spin", Some(State::Working)))),
             ))
             .child(story(
                 "Palette and menus",
