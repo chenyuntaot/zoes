@@ -155,7 +155,7 @@ fn process_row(r: &ProcRow, line: Line, picked: Option<(u32, i64)>, cx: &mut Con
         .min_w_0()
         .children(guide)
         .child(div().flex_none().text_color(dim).child(r.name.clone()))
-        .child(div().truncate().text_color(TEXT_3).child(r.cmd.clone()));
+        .child(div().truncate().text_color(TEXT_3).child(r.cmd.replace(['\r', '\n'], " ")));
     let bar_w = (r.cpu / 100.).clamp(0., 1.);
     let cpu = div()
         .flex()
