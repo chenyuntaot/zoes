@@ -236,6 +236,7 @@ requires_openai_auth = true
 		{"a defined provider omits the flag", "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"http://127.0.0.1:9/v1\"\nenv_key = \"OPENAI_API_KEY\"\n", true, true},
 		{"ollama needs no login", "model_provider = \"ollama\"\n", true, true},
 		{"lmstudio needs no login", "model_provider = \"lmstudio\"\n", true, true},
+		{"amazon-bedrock needs no login", "model_provider = \"amazon-bedrock\"\n", true, true},
 		{"ollama can still require a login", "model_provider = \"ollama\"\n[model_providers.ollama]\nrequires_openai_auth = true\n", false, true},
 		{"an unknown provider is not a login", "model_provider = \"nope\"\n", false, true},
 		{"openai omits the flag", "model_provider = \"openai\"\n[model_providers.openai]\nname = \"OpenAI\"\n", false, true},

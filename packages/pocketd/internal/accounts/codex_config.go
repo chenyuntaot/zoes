@@ -35,8 +35,9 @@ type codexConfig struct {
 	badBool         map[string]bool
 }
 
-// skipsOpenAIAuth follows Codex: an explicit bool wins. With none, ollama and
-// lmstudio need no OpenAI login, and neither does a provider this file defines.
+// skipsOpenAIAuth follows Codex: an explicit bool wins. With none, ollama,
+// lmstudio and amazon-bedrock need no OpenAI login, and neither does a
+// provider this file defines.
 // openai, a name with no table, and a flag that is not a bool still do.
 func (c codexConfig) skipsOpenAIAuth() bool {
 	provider := c.modelProvider
@@ -55,7 +56,7 @@ func (c codexConfig) skipsOpenAIAuth() bool {
 		return !c.requires[provider]
 	}
 	switch provider {
-	case "ollama", "lmstudio":
+	case "ollama", "lmstudio", "amazon-bedrock":
 		return true
 	case "openai":
 		return false
